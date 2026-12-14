@@ -16,7 +16,6 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.togetherWith
-import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateDpAsState
@@ -26,6 +25,8 @@ import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkHorizontally
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -85,6 +86,7 @@ import androidx.compose.ui.BiasAlignment
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.shadow
@@ -152,70 +154,73 @@ fun DaysListItem(
     date: String,
     isSelected: Boolean = false,
     isDaysListEditing: Boolean = false,
-    onRemove: () -> Unit = {},
+    onRemove: (() -> Unit)? = null,
     onClick: () -> Unit
 ) {
-    Box {
+    val removeSpace = 64.dp
+    val duration = 220
+    val endPadding by animateDpAsState(
+        targetValue = if (isDaysListEditing) removeSpace else 0.dp,
+        animationSpec = tween(duration),
+        label = "SelectedDayInset"
+    )
+
+    Box(
+        contentAlignment = Alignment.CenterStart,
+        modifier = Modifier
+            .height(64.dp)
+            .fillMaxWidth()
+            .clipToBounds()
+            .background(MaterialTheme.colorScheme.background)
+            .clickable(onClick = onClick)
+    ) {
         Row(
-            horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier
-                .height(64.dp)
                 .fillMaxWidth()
-                .background(MaterialTheme.colorScheme.background)
-                .clickable(onClick = onClick)
+                .padding(end = endPadding)
+                .clip(RoundedCornerShape(16.dp))
+                .background(
+                    if (isSelected) MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.75f)
+                    else Color.Transparent
+                )
+                .padding(horizontal = 12.dp, vertical = 8.dp)
         ) {
-            val color = MaterialTheme.colorScheme.secondaryContainer
-
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier
-                    .clip(if (isSelected) RoundedCornerShape(16.dp) else RoundedCornerShape(0.dp))
-                    .background(if (isSelected) color.copy(alpha = 0.75f) else Color.Transparent)
-                    .fillMaxWidth(if (isDaysListEditing) 0.75f else 1f)
-                    .padding(horizontal = 12.dp, vertical = 8.dp)
-            ) {
-                if (isSelected) {
-                    Box(
-                        modifier = Modifier
-                            .width(4.dp)
-                            .height(36.dp)
-                            .background(MaterialTheme.colorScheme.primary, RoundedCornerShape(50))
-                    )
-                }
-
-                Text(
-                    text = date,
-                    color = if (uiState.days.isNotEmpty())
-                        MaterialTheme.colorScheme.onSecondaryContainer
-                    else MaterialTheme.colorScheme.onBackground,
-                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
-                    modifier = Modifier.padding(start = if (isSelected) 16.dp else 0.dp)
+            if (isSelected) {
+                Box(
+                    modifier = Modifier
+                        .width(4.dp)
+                        .height(36.dp)
+                        .background(MaterialTheme.colorScheme.primary, RoundedCornerShape(50))
                 )
             }
 
-            if (isDaysListEditing) {
+            Text(
+                text = date,
+                color = if (uiState.days.isNotEmpty())
+                    MaterialTheme.colorScheme.onSecondaryContainer
+                else MaterialTheme.colorScheme.onBackground,
+                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                modifier = Modifier.padding(start = if (isSelected) 16.dp else 0.dp)
+            )
+        }
+
+        if (onRemove != null) {
+            AnimatedVisibility(
+                visible = isDaysListEditing,
+                modifier = Modifier.align(Alignment.CenterEnd),
+                enter = slideInHorizontally(tween(duration)) { it } + fadeIn(tween(duration)),
+                exit = slideOutHorizontally(tween(duration)) { it } + fadeOut(tween(duration))
+            ) {
                 TextButton(
                     onClick = onRemove,
-                    modifier = Modifier.padding(end = 4.dp)
+                    enabled = isDaysListEditing,
+                    modifier = Modifier.width(removeSpace)
                 ) {
-                    Icon(Icons.Default.Close, contentDescription = null)
+                    Icon(Icons.Default.Close, contentDescription = stringResource(R.string.a11y_delete))
                 }
             }
         }
-
-//        if (isSelected) {
-//            Image(
-//                painterResource(
-//                    R.drawable.snowflake
-//                ),
-//                null,
-//                modifier = Modifier
-//                    .size(32.dp)
-//                    .offset(animateDpAsState(if (isDaysListEditing) 164.dp else 228.dp).value, 0.dp)
-//                    .rotate(15f)
-//            )
-//        }
     }
 }
 
@@ -244,13 +249,14 @@ fun DaysList(
         }
     }
 
-    Column(modifier = Modifier
-        .width(256.dp)
-    ) {
+    Column(Modifier.fillMaxWidth()) {
         Row {
             Column {
-                DaysListItem(uiState, stringResource(R.string.label_today), uiState.currentDate == uiState.selectedPickerDate,
-                    onClick = { onDateSelected(uiState.currentDate) })
+                DaysListItem(
+                    uiState, stringResource(R.string.label_today), uiState.currentDate == uiState.selectedPickerDate,
+                    isDaysListEditing = uiState.isDaysListEditing,
+                    onClick = { onDateSelected(uiState.currentDate) }
+                )
 
                 for ((day, date) in dateLabels) {
                     val selected = day.second == uiState.selectedPickerDate
@@ -505,10 +511,10 @@ private fun DailyPlansContent(
                 }
                 Spacer(modifier = Modifier.size(16.dp))
                 AnimatedContent(
-                    targetState = uiState.havePlans to uiState.isPlanEditing,
+                    targetState = uiState.havePlans,
                     transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(100)) },
                     label = "planActions"
-                ) { (hasPlans, editing) ->
+                ) { hasPlans ->
                     if (!hasPlans) {
                         val isEnabled = active && uiState.tempPlanInput.isNotBlank()
 
@@ -528,34 +534,33 @@ private fun DailyPlansContent(
                         }
                     } else {
                         Row {
-                            val isAddEnabled = active && uiState.tempPlanInput.isNotBlank() && !uiState.isPlanEditing && !editing
-
                             AnimatedNoteActionButton(
-                                onClick = {
-                                    viewModel.addPlans()
-                                    },
-                                enabled = isAddEnabled
+                                onClick = viewModel::addPlans,
+                                enabled = active && uiState.tempPlanInput.isNotBlank() && !uiState.isPlanEditing,
+                                keepElevationWhenDisabled = true
                             ) {
-                                Text(text = stringResource(R.string.button_add_plans))
+                                Text(stringResource(R.string.button_add_plans))
                             }
-                            Spacer(modifier = Modifier.size(32.dp))
-                            if (editing) {
-                                val isFinishEnabled = active && uiState.isPlanEditing && uiState.tempPlanInput.isNotBlank()
-
-                                AnimatedElevatedButton(
-                                    onClick = {
-                                        viewModel.endEditingPlans()
-                                            },
-                                    enabled = isFinishEnabled
-                                ) {
-                                    Text(stringResource(R.string.button_finish_editing))
-                                }
-                            } else {
-                                AnimatedNoteActionButton(
-                                    onClick = { viewModel.startEditingPlans() },
-                                    enabled = active && !uiState.isPlanEditing
-                                ) {
-                                    Text(stringResource(R.string.button_edit_plans))
+                            Spacer(Modifier.size(32.dp))
+                            AnimatedContent(
+                                targetState = uiState.isPlanEditing,
+                                transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(100)) },
+                                label = "editPlanAction"
+                            ) { editing ->
+                                if (editing) {
+                                    AnimatedElevatedButton(
+                                        onClick = viewModel::endEditingPlans,
+                                        enabled = active && uiState.isPlanEditing && uiState.tempPlanInput.isNotBlank()
+                                    ) {
+                                        Text(stringResource(R.string.button_finish_editing))
+                                    }
+                                } else {
+                                    AnimatedNoteActionButton(
+                                        onClick = viewModel::startEditingPlans,
+                                        enabled = active && !uiState.isPlanEditing
+                                    ) {
+                                        Text(stringResource(R.string.button_edit_plans))
+                                    }
                                 }
                             }
                         }
@@ -659,8 +664,7 @@ fun TopBar(
             },
             shape = RoundedCornerShape(12.dp),
             colors = IconButtonDefaults.iconButtonColors(
-                contentColor = animateColorAsState(targetValue = if (isHistoryShown) MaterialTheme.colorScheme.onSecondaryContainer
-                                                                    else MaterialTheme.colorScheme.primary).value
+                contentColor = MaterialTheme.colorScheme.primary
             ),
             modifier = Modifier.padding(end = 16.dp)
         ) {

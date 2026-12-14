@@ -39,7 +39,7 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.pager.HorizontalPager
-import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.pager.PagerState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Checklist
@@ -96,6 +96,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.receiveAsFlow
 import androidx.navigation.NavController
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
@@ -623,28 +624,19 @@ fun TabsBar(
     context: Context,
     viewModel: PlansScreenViewModel,
     uiState: PlansScreenUiState,
-    onTabSelected: (String) -> Unit,
-    //onPlansRendered: (Rect) -> Unit
+    pagerState: PagerState
 ) {
-    var currentRoute: String? by remember { mutableStateOf(null) }
-
     val keyboardController = LocalSoftwareKeyboardController.current
-    val pagerState = rememberPagerState(pageCount = { mainScreenTabs.size })
+    val tabRequests = remember { Channel<Int>(Channel.CONFLATED) }
 
-    LaunchedEffect(currentRoute) {
-        val newIndex = mainScreenTabs.indexOf(currentRoute)
-        if (newIndex != -1 && newIndex != pagerState.currentPage) {
-            pagerState.animateScrollToPage(newIndex)
+    LaunchedEffect(pagerState, tabRequests) {
+        tabRequests.receiveAsFlow().collectLatest { page ->
+            pagerState.animateScrollToPage(page)
         }
     }
 
     LaunchedEffect(pagerState.currentPage) {
         keyboardController?.hide()
-        val newRoute = mainScreenTabs[pagerState.currentPage]
-        if (newRoute != currentRoute) {
-            onTabSelected(newRoute)
-            currentRoute = newRoute
-        }
     }
 
     Column {
@@ -664,8 +656,7 @@ fun TabsBar(
                 Tab(
                     selected = pagerState.currentPage == mainScreenTabs.indexOf(PLANS_SCREEN),
                     onClick = {
-                        onTabSelected(PLANS_SCREEN)
-                        currentRoute = PLANS_SCREEN
+                        tabRequests.trySend(mainScreenTabs.indexOf(PLANS_SCREEN))
                     },
                     text = {
                         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -679,8 +670,7 @@ fun TabsBar(
                 Tab(
                     selected = pagerState.currentPage == mainScreenTabs.indexOf(NOTES_SCREEN),
                     onClick = {
-                        onTabSelected(NOTES_SCREEN)
-                        currentRoute = NOTES_SCREEN
+                        tabRequests.trySend(mainScreenTabs.indexOf(NOTES_SCREEN))
                     },
                     text = {
                         Row(verticalAlignment = Alignment.CenterVertically) {

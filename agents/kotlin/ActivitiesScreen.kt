@@ -115,7 +115,7 @@ fun ActivitiesScreen(addAtEnd: Boolean, onChanged: () -> Unit) {
             }
             if (!addAtEnd) item("add") { Box(Modifier.animateItem().padding(vertical = 12.dp)) { addActivity() } }
             items(activities, key = { it.id }) { activity ->
-                Card(Modifier.animateItem().fillMaxWidth().padding(vertical = 4.dp)) {
+                Card(Modifier.animateItem().fillMaxWidth().padding(vertical = 8.dp)) {
                     Column(Modifier.padding(16.dp).animateContentSize()) {
                         Text(activity.title, fontSize = 20.sp, fontWeight = FontWeight.Medium)
                         Spacer(Modifier.height(8.dp))

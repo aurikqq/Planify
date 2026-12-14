@@ -1,8 +1,6 @@
 package com.aurikqq.planify
 
-import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.LinearOutSlowInEasing
-import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.FloatSpringSpec
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Box
@@ -34,6 +32,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -41,11 +40,15 @@ import androidx.compose.runtime.produceState
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.findRootCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
@@ -62,7 +65,7 @@ import com.aurikqq.planify.viewmodels.PlansScreenViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.first
 import kotlin.math.abs
 import java.time.Instant
 import java.time.LocalDate
@@ -94,9 +97,21 @@ fun SummaryScreen(repo: Repository, plansViewModel: PlansScreenViewModel) {
         DateTimeFormatter.ofPattern(pattern, locale)
     }
     val density = LocalDensity.current
-    val curveLag = remember { Animatable(0f) }
+    var curveLag by remember { mutableFloatStateOf(0f) }
+    var pendingScroll by remember { mutableFloatStateOf(0f) }
     val maxLag = with(density) { 120.dp.toPx() }
-    val speedScale = with(density) { 2.dp.toPx() }
+    val curveScroll = remember {
+        object : NestedScrollConnection {
+            override fun onPostScroll(
+                consumed: Offset,
+                available: Offset,
+                source: NestedScrollSource
+            ): Offset {
+                if (consumed.y != 0f) pendingScroll += consumed.y
+                return Offset.Zero
+            }
+        }
+    }
     var viewportTop by remember { mutableStateOf(0f) }
     var screenHeight by remember { mutableStateOf(0f) }
     var revision by remember { mutableIntStateOf(0) }
@@ -113,30 +128,21 @@ fun SummaryScreen(repo: Repository, plansViewModel: PlansScreenViewModel) {
     LaunchedEffect(repo) {
         repo.plansUpdatedFlow.collect { revision++ }
     }
-    LaunchedEffect(listState, maxLag, speedScale) {
-        var lastIndex = listState.firstVisibleItemIndex
-        var lastOffset = listState.firstVisibleItemScrollOffset
-        var lastSize = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == lastIndex }?.size ?: 0
-        var lastTime = android.os.SystemClock.uptimeMillis()
-        snapshotFlow { listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset }
-            .collectLatest { (index, offset) ->
-                val now = android.os.SystemClock.uptimeMillis()
-                val elapsed = (now - lastTime).coerceAtLeast(1L)
-                val size = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == index }?.size ?: 0
-                val movement = summaryScrollMovement(lastIndex, lastOffset, lastSize, index, offset, size)
-                lastIndex = index
-                lastOffset = offset
-                lastSize = size
-                lastTime = now
-                if (movement != 0f && listState.isScrollInProgress) {
-                    val speed = (abs(movement) / elapsed / speedScale).coerceIn(0f, 1f)
-                    val factor = 0.25f + 0.25f * speed
-                    curveLag.snapTo((curveLag.value + movement * factor).coerceIn(-maxLag, maxLag))
-                }
-                if (curveLag.value != 0f) {
-                    curveLag.animateTo(0f, tween(600, easing = LinearOutSlowInEasing))
-                }
-            }
+    LaunchedEffect(maxLag) {
+        val spring = SummaryCurveSpring(maxLag)
+        while (true) {
+            snapshotFlow { pendingScroll }.first { it != 0f }
+            var lastFrame = withFrameNanos { it }
+
+            // Advance the same spring through drag, fling and the return to center.
+            do {
+                val frame = withFrameNanos { it }
+                val scroll = pendingScroll
+                pendingScroll = 0f
+                curveLag = spring.advance(frame - lastFrame, scroll)
+                lastFrame = frame
+            } while (!spring.isAtRest || pendingScroll != 0f)
+        }
     }
 
     Column(Modifier.fillMaxSize()) {
@@ -155,7 +161,7 @@ fun SummaryScreen(repo: Repository, plansViewModel: PlansScreenViewModel) {
         }
         val lineColor = MaterialTheme.colorScheme.primary
         Box(Modifier.fillMaxSize()) {
-        LazyColumn(state = listState, modifier = Modifier.fillMaxSize().onGloballyPositioned {
+        LazyColumn(state = listState, modifier = Modifier.fillMaxSize().nestedScroll(curveScroll).onGloballyPositioned {
             viewportTop = it.positionInRoot().y
             screenHeight = it.findRootCoordinates().size.height.toFloat()
         },
@@ -222,7 +228,7 @@ fun SummaryScreen(repo: Repository, plansViewModel: PlansScreenViewModel) {
                 if (layout.visibleItemsInfo.isEmpty()) return@Canvas
                 val baseX = 30.dp.toPx()
                 val amplitude = 28.dp.toPx()
-                val lag = curveLag.value
+                val lag = curveLag
                 fun lineX(y: Float): Float = baseX + summaryCurveOffset(viewportTop + y, screenHeight, lag, amplitude)
                 val path = Path()
                 path.moveTo(lineX(0f), 0f)
@@ -262,4 +268,24 @@ fun SummaryScreen(repo: Repository, plansViewModel: PlansScreenViewModel) {
         ) { DatePicker(state = datePickerState) }
     }
 
+}
+
+internal class SummaryCurveSpring(private val maxLag: Float) {
+    private val spring = FloatSpringSpec(dampingRatio = 0.55f, stiffness = 140f)
+    private var lag = 0f
+    private var velocity = 0f
+
+    val isAtRest: Boolean get() = lag == 0f && velocity == 0f
+
+    fun advance(elapsedNanos: Long, scroll: Float): Float {
+        val displacedLag = (lag + scroll * 0.3f).coerceIn(-maxLag, maxLag)
+        lag = spring.getValueFromNanos(elapsedNanos, displacedLag, 0f, velocity)
+        velocity = spring.getVelocityFromNanos(elapsedNanos, displacedLag, 0f, velocity)
+
+        if (scroll == 0f && abs(lag) <= 0.5f && abs(velocity) <= 1f) {
+            lag = 0f
+            velocity = 0f
+        }
+        return lag
+    }
 }

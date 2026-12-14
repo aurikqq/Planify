@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ButtonElevation
 import androidx.compose.material3.ElevatedButton
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.MaterialTheme
@@ -15,6 +16,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.unit.dp
 
 @Composable
 fun AnimatedButton(
@@ -59,6 +61,7 @@ fun AnimatedElevatedButton(
     contentColor: Color = MaterialTheme.colorScheme.primary,
     disabledContainerColor: Color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f),
     disabledContentColor: Color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f),
+    elevation: ButtonElevation = ButtonDefaults.elevatedButtonElevation(),
     content: @Composable RowScope.() -> Unit
 ) {
     val container by animateColorAsState(if (enabled) containerColor else disabledContainerColor.compositeOver(MaterialTheme.colorScheme.surface), label = "elevatedButtonContainer")
@@ -70,6 +73,7 @@ fun AnimatedElevatedButton(
         enabled = enabled,
         shape = shape,
         contentPadding = contentPadding,
+        elevation = elevation,
         colors = ButtonDefaults.elevatedButtonColors(
             containerColor = container,
             contentColor = contentCol,
@@ -151,6 +155,7 @@ fun noteActionColors(): Pair<Color, Color> {
 fun AnimatedNoteActionButton(
     onClick: () -> Unit,
     enabled: Boolean = true,
+    keepElevationWhenDisabled: Boolean = false,
     content: @Composable RowScope.() -> Unit
 ) {
     val (container, foreground) = noteActionColors()
@@ -158,7 +163,17 @@ fun AnimatedNoteActionButton(
         AnimatedTonalButton(onClick, enabled = enabled, containerColor = container,
             contentColor = foreground, content = content)
     } else {
-        AnimatedElevatedButton(onClick, enabled = enabled, containerColor = container,
-            contentColor = foreground, content = content)
+        AnimatedElevatedButton(
+            onClick,
+            enabled = enabled,
+            containerColor = container,
+            contentColor = foreground,
+            elevation = if (keepElevationWhenDisabled) {
+                ButtonDefaults.elevatedButtonElevation(defaultElevation = 1.dp, disabledElevation = 1.dp)
+            } else {
+                ButtonDefaults.elevatedButtonElevation()
+            },
+            content = content
+        )
     }
 }

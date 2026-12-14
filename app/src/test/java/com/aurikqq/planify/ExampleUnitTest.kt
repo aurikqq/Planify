@@ -124,11 +124,38 @@ class ExampleUnitTest {
     }
 
     @Test
-    fun summaryScrollMovementStaysContinuousAtDayBoundaries() {
-        assertEquals(-11f, summaryScrollMovement(0, 90, 100, 1, 1, 80), 0.001f)
-        assertEquals(11f, summaryScrollMovement(1, 1, 80, 0, 90, 100), 0.001f)
-        assertEquals(-3f, summaryScrollMovement(0, 10, 100, 0, 13, 100), 0.001f)
-        assertEquals(0f, summaryScrollMovement(0, 10, 100, 4, 13, 100), 0.001f)
+    fun summaryCurveSlowsDownAndOvershootsBeforeSettling() {
+        for (frameNanos in listOf(8_333_333L, 16_666_667L, 33_333_333L)) {
+            for (direction in listOf(1f, -1f)) {
+                val motion = SummaryCurveSpring(maxLag = 120f)
+                val frameSeconds = frameNanos / 1_000_000_000f
+                var lag = 0f
+                for (elapsed in 0L until 800_000_000L step frameNanos) {
+                    val speed = 220f + 1280f * (1f - elapsed / 800_000_000f)
+                    lag = motion.advance(frameNanos, direction * speed * frameSeconds)
+                }
+
+                val lagAtRelease = lag * direction
+                val lagAfterRelease = motion.advance(frameNanos, 0f) * direction
+                assertTrue(lagAfterRelease in 0f..<lagAtRelease)
+                var overshoot = 0f
+                repeat((1_200_000_000L / frameNanos).toInt()) {
+                    overshoot = minOf(overshoot, motion.advance(frameNanos, 0f) * direction)
+                }
+                assertTrue(overshoot < -0.5f)
+                assertTrue(motion.isAtRest)
+            }
+        }
+    }
+
+    @Test
+    fun summaryCurveRespondsToSinglePixelScrolls() {
+        val motion = SummaryCurveSpring(maxLag = 120f)
+        val frameNanos = 8_333_333L
+        repeat(30) {
+            motion.advance(frameNanos, 1f)
+        }
+        assertTrue(motion.advance(frameNanos, 0f) > 0.5f)
     }
 
     @Test

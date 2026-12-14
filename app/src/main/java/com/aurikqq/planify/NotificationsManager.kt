@@ -284,7 +284,7 @@ fun showPlansNotification(
         context, 0, intent, PendingIntent.FLAG_IMMUTABLE)
 
     val builder = NotificationCompat.Builder(context, CHANNEL_ID)
-        .setSmallIcon(R.drawable.ic_launcher_monochrome)
+        .setSmallIcon(R.drawable.ic_planify_mark)
         .setContentTitle(title)
         .setContentText(text)
         .setPriority(NotificationCompat.PRIORITY_DEFAULT)
@@ -331,7 +331,7 @@ fun showPlansResetNotification(context: Context) {
         context, 0, intent, PendingIntent.FLAG_IMMUTABLE)
 
     val builder = NotificationCompat.Builder(context, CHANNEL_ID)
-        .setSmallIcon(R.drawable.ic_launcher_monochrome)
+        .setSmallIcon(R.drawable.ic_planify_mark)
         .setContentTitle(context.getString(R.string.reset_notification_title))
         .setContentText(resetNotificationTexts.random())
         .setPriority(NotificationCompat.PRIORITY_LOW)

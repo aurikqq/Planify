@@ -32,6 +32,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
@@ -72,9 +73,6 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.aurikqq.planify.CHANGELOG
-import com.aurikqq.planify.HISTORY_SCREEN
-import com.aurikqq.planify.NOTES_SCREEN
-import com.aurikqq.planify.PLANS_SCREEN
 import com.aurikqq.planify.PlanifyApp
 import com.aurikqq.planify.PREFERENCES_NAME
 import com.aurikqq.planify.R
@@ -88,6 +86,7 @@ import com.aurikqq.planify.components.AnimatedTonalButton
 import com.aurikqq.planify.downloadApk
 import com.aurikqq.planify.installApk
 import com.aurikqq.planify.isTablet
+import com.aurikqq.planify.mainScreenTabs
 import com.aurikqq.planify.viewmodels.HistoryScreenViewModel
 import com.aurikqq.planify.viewmodels.HistoryScreenViewModelFactory
 import com.aurikqq.planify.viewmodels.NotesScreenViewModel
@@ -122,9 +121,8 @@ fun MainScreen(
     val chosenDates = mutableListOf<String>()
     for (date in uiState.days) { chosenDates.add(date.second) }
 
-    var selectedTab by rememberSaveable { mutableStateOf(PLANS_SCREEN) }
-    val isHistoryShown = selectedTab == HISTORY_SCREEN
-    var preHistoryScreen by remember { mutableStateOf(PLANS_SCREEN) }
+    var isHistoryShown by rememberSaveable { mutableStateOf(false) }
+    val pagerState = rememberPagerState(pageCount = { mainScreenTabs.size })
 
     val datePickerState = rememberDatePickerState(
         selectableDates = object : SelectableDates {
@@ -212,149 +210,46 @@ fun MainScreen(
         }
     }
 
-    if (!isTablet(context)) {
-            Column {
-                TopBar(uiState, drawerState, scope, isHistoryShown) {
-                    selectedTab = if (!isHistoryShown) preHistoryScreen
-                        .also { preHistoryScreen = selectedTab }
-                        .let { HISTORY_SCREEN }
-                    else preHistoryScreen
-                }
-
-                Surface {
-                    AnimatedContent (
-                        targetState = selectedTab,
-                        transitionSpec = {
-                            if (targetState == HISTORY_SCREEN) {
-                                (slideInHorizontally { it } + fadeIn()) togetherWith
-                                        (slideOutHorizontally { -it } + fadeOut())
-                            } else {
-                                (slideInHorizontally { -it } + fadeIn()) togetherWith
-                                        (slideOutHorizontally { it } + fadeOut())
+    Row(modifier.fillMaxSize()) {
+        if (isTablet(context)) {
+            Column(Modifier.width(272.dp)) {
+                PlanifyDrawerTitle()
+                LazyColumn(Modifier.weight(1f)) {
+                    item {
+                        DaysList(viewModel) {
+                            viewModel.selectDate(it)
+                            scope.launch {
+                                drawerState.close()
+                                viewModel.setIsDaysListEditing(false)
                             }
-                        },
-                        label = "MainContentTransition"
-                    ) { screen ->
-                        when (screen) {
-                            in listOf(PLANS_SCREEN, NOTES_SCREEN) -> {
-                                TabsBar(
-                                    context,
-                                    viewModel,
-                                    uiState,
-                                    { route ->
-                                        selectedTab = route
-                                    },
-                                    //onPlansRendered
-                                )
-                            }
-                            HISTORY_SCREEN -> HistoryScreen()
                         }
                     }
                 }
+                DrawerActions(uiState, viewModel)
             }
         }
-    else {
-        Row(modifier = modifier.fillMaxSize()) {
-            Column {
-                Row (
-                    verticalAlignment = Alignment.Bottom,
-                    horizontalArrangement = Arrangement.Start,
-                    modifier = Modifier
-                        .padding(start = 16.dp, top = 8.dp, bottom = 16.dp)
-                        .size(256.dp, 32.dp)
-                ) {
-                    Icon(
-                        painter = painterResource(R.drawable.ic_launcher_monochrome),
-                        contentDescription = null,
-                        modifier = Modifier.size(28.dp),
-                        tint = MaterialTheme.colorScheme.primary
-                    )
-                    Spacer(modifier = Modifier.size(8.dp))
-                    Text(
-                        text = "Planify",
-                        fontSize = 22.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                }
-                LazyColumn(
-                    modifier = Modifier.weight(1f)
-                ) {
-                    item {
-                        DaysList(
-                            viewModel,
-                            {
-                                viewModel.selectDate(it)
-                                scope.launch {
-                                    drawerState.close()
-                                    viewModel.setIsDaysListEditing(false)
-                                }
-                            }
-                        )
-                    }
-                }
-                Spacer(Modifier.size(12.dp))
-                TextButton(onClick = { viewModel.showDatePicker() }) {
-                    Icon(
-                        Icons.Default.Add,
-                        null,
-                    )
-                    Spacer(Modifier.size(8.dp))
-                    Text(stringResource(R.string.button_add_day))
-                }
 
-                val isEditListEnabled = uiState.days.isNotEmpty()
-
-                AnimatedTextButton(
-                    onClick = { viewModel.setIsDaysListEditing(!uiState.isDaysListEditing) },
-                    enabled = isEditListEnabled
-                ) {
-                    Icon(
-                        Icons.Default.EditCalendar,
-                        null,
-                    )
-                    Spacer(Modifier.size(8.dp))
-                    Text(stringResource(R.string.button_edit_list))
-                }
+        Column(Modifier.weight(1f)) {
+            TopBar(uiState, drawerState, scope, isHistoryShown) {
+                isHistoryShown = !isHistoryShown
             }
 
-            Column {
-                TopBar(uiState, drawerState, scope, isHistoryShown) {
-                    selectedTab = if (!isHistoryShown) preHistoryScreen
-                        .also { preHistoryScreen = selectedTab }
-                        .let { HISTORY_SCREEN }
-                    else preHistoryScreen
-                }
-
-                Surface {
-                    AnimatedContent (
-                        targetState = selectedTab,
-                        transitionSpec = {
-                            if (targetState == HISTORY_SCREEN) {
-                                (slideInHorizontally { it } + fadeIn()) togetherWith
-                                        (slideOutHorizontally { -it } + fadeOut())
-                            } else {
-                                (slideInHorizontally { -it } + fadeIn()) togetherWith
-                                        (slideOutHorizontally { it } + fadeOut())
-                            }
-                        },
-                        label = "MainContentTransition"
-                    ) { screen ->
-                        when (screen) {
-                            in listOf(PLANS_SCREEN, NOTES_SCREEN) -> {
-                                TabsBar(
-                                    context,
-                                    viewModel,
-                                    uiState,
-                                    { route ->
-                                        selectedTab = route
-                                    },
-                                    //onPlansRendered
-                                )
-                            }
-                            HISTORY_SCREEN -> HistoryScreen()
+            Surface {
+                AnimatedContent(
+                    targetState = isHistoryShown,
+                    transitionSpec = {
+                        if (targetState) {
+                            (slideInHorizontally { it } + fadeIn()) togetherWith
+                                (slideOutHorizontally { -it } + fadeOut())
+                        } else {
+                            (slideInHorizontally { -it } + fadeIn()) togetherWith
+                                (slideOutHorizontally { it } + fadeOut())
                         }
-                    }
+                    },
+                    label = "HistoryTransition"
+                ) { showHistory ->
+                    if (showHistory) HistoryScreen()
+                    else TabsBar(context, viewModel, uiState, pagerState)
                 }
             }
         }
@@ -384,20 +279,7 @@ fun DrawerContent(
         .width(272.dp)
     ) {
         if (!visible) return@Column
-        Row (
-            verticalAlignment = Alignment.Bottom,
-            horizontalArrangement = Arrangement.Start,
-            modifier = Modifier
-                .padding(start = 16.dp, top = 8.dp, bottom = 16.dp)
-                .size(256.dp, 32.dp)
-        ) {
-            Text(
-                text = "Planify",
-                fontSize = 22.sp,
-                fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.primary
-            )
-        }
+        PlanifyDrawerTitle()
 
         LazyColumn(
             modifier = Modifier.weight(1f)
@@ -418,35 +300,55 @@ fun DrawerContent(
             }
         }
 
-        Column(
-            verticalArrangement = Arrangement.Bottom,
-            modifier = Modifier
-                .padding(start = 4.dp, bottom = 12.dp)
+        DrawerActions(uiState, viewModel)
+    }
+}
+
+@Composable
+private fun PlanifyDrawerTitle() {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier
+            .padding(start = 16.dp, top = 8.dp, bottom = 16.dp)
+            .height(32.dp)
+    ) {
+        Icon(
+            painter = painterResource(R.drawable.ic_planify_mark),
+            contentDescription = null,
+            modifier = Modifier.size(24.dp),
+            tint = MaterialTheme.colorScheme.primary
+        )
+        Spacer(Modifier.size(8.dp))
+        Text(
+            text = "Planify",
+            fontSize = 22.sp,
+            fontWeight = FontWeight.Bold,
+            color = MaterialTheme.colorScheme.primary
+        )
+    }
+}
+
+@Composable
+private fun DrawerActions(uiState: PlansScreenUiState, viewModel: PlansScreenViewModel) {
+    Column(Modifier.padding(top = 12.dp, bottom = 12.dp)) {
+        TextButton(
+            onClick = viewModel::showDatePicker,
+            modifier = Modifier.fillMaxWidth()
         ) {
-            Spacer(Modifier.size(12.dp))
-
-            TextButton(onClick = { viewModel.showDatePicker() }) {
-                Icon(
-                    Icons.Default.Add,
-                    null,
-                )
-                Spacer(Modifier.size(8.dp))
-                Text(stringResource(R.string.button_add_day))
-            }
-
-            val isEditListEnabled = uiState.days.isNotEmpty()
-
-            AnimatedTextButton(
-                onClick = { viewModel.setIsDaysListEditing(!uiState.isDaysListEditing) },
-                enabled = isEditListEnabled
-            ) {
-                Icon(
-                    Icons.Default.EditCalendar,
-                    null,
-                )
-                Spacer(Modifier.size(8.dp))
-                Text(stringResource(R.string.button_edit_list))
-            }
+            Icon(Icons.Default.Add, contentDescription = null)
+            Spacer(Modifier.size(8.dp))
+            Text(stringResource(R.string.button_add_day))
+            Spacer(Modifier.weight(1f))
+        }
+        AnimatedTextButton(
+            onClick = { viewModel.setIsDaysListEditing(!uiState.isDaysListEditing) },
+            modifier = Modifier.fillMaxWidth(),
+            enabled = uiState.days.isNotEmpty()
+        ) {
+            Icon(Icons.Default.EditCalendar, contentDescription = null)
+            Spacer(Modifier.size(8.dp))
+            Text(stringResource(R.string.button_edit_list))
+            Spacer(Modifier.weight(1f))
         }
     }
 }
