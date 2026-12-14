@@ -27,6 +27,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -90,12 +91,14 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextAlign
@@ -106,7 +109,9 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.aurikqq.planify.ActivityDefinition
 import com.aurikqq.planify.ActivityPlanInput
 import com.aurikqq.planify.AlarmScheduler
+import com.aurikqq.planify.LocalSeasonalEffects
 import com.aurikqq.planify.R
+import com.aurikqq.planify.snowfall
 import com.aurikqq.planify.components.AnimatedNoteActionButton
 import com.aurikqq.planify.components.AnimatedButton
 import com.aurikqq.planify.components.AnimatedElevatedButton
@@ -202,6 +207,14 @@ fun DaysListItem(
                 else MaterialTheme.colorScheme.onBackground,
                 fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
                 modifier = Modifier.padding(start = if (isSelected) 16.dp else 0.dp)
+            )
+        }
+
+        if (isSelected && LocalSeasonalEffects.current) {
+            Image(
+                painterResource(R.drawable.snowflake), contentDescription = null,
+                modifier = Modifier.align(Alignment.TopEnd)
+                    .padding(end = endPadding + 12.dp).size(32.dp).rotate(15f)
             )
         }
 
@@ -395,15 +408,18 @@ private fun DailyPlansContent(
     val bottomLabels = listOf(
         stringResource(R.string.bottom_text_no_plans_0),
         stringResource(R.string.bottom_text_no_plans_1),
-        stringResource(R.string.bottom_text_no_plans_2),
-        //stringResource(R.string.bottom_text_no_plans_xmas),
-        //stringResource(R.string.bottom_text_no_plans_xmas_2),
-        //stringResource(R.string.bottom_text_no_plans_xmas_3),
-        //stringResource(R.string.bottom_text_no_plans_xmas_4),
-        //stringResource(R.string.bottom_text_no_plans_xmas_5)
-    )
+        stringResource(R.string.bottom_text_no_plans_2)
+    ) + if (LocalSeasonalEffects.current) {
+        listOf(
+            stringResource(R.string.bottom_text_no_plans_xmas),
+            stringResource(R.string.bottom_text_no_plans_xmas_2),
+            stringResource(R.string.bottom_text_no_plans_xmas_3),
+            stringResource(R.string.bottom_text_no_plans_xmas_4),
+            stringResource(R.string.bottom_text_no_plans_xmas_5)
+        )
+    } else emptyList()
 
-    val labelText = remember { bottomLabels.random() }
+    val labelText = remember(bottomLabels) { bottomLabels.random() }
 
     LazyColumn(
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -415,7 +431,7 @@ private fun DailyPlansContent(
         modifier = Modifier
             .fillMaxSize()
             .imePadding()
-            //.snowfall()
+            .snowfall()
     ) {
         item("plans") {
             AnimatedVisibility(

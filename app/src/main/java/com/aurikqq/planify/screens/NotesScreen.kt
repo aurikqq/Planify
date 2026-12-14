@@ -79,6 +79,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.aurikqq.planify.PREFERENCES_NAME
 import com.aurikqq.planify.R
+import com.aurikqq.planify.snowfall
 import com.aurikqq.planify.Repository
 import com.aurikqq.planify.components.AnimatedNoteActionButton
 import com.aurikqq.planify.components.AnimatedButton
@@ -154,7 +155,7 @@ fun NotesScreen(modifier: Modifier = Modifier) {
             .fillMaxSize()
             .imePadding()
             .animateContentSize()
-            //.snowfall()
+            .snowfall()
     ) {
         if (uiState.notes.isNotEmpty()) {
             if (!uiState.isNotesButtonAtEnd) {

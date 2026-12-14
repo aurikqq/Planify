@@ -34,21 +34,12 @@ import org.json.JSONObject
 import java.time.LocalDate
 import java.util.UUID
 
-private const val ACTIVITIES_KEY = "activities_list"
+internal const val ACTIVITIES_KEY = "activities_list"
 
 class ActivitiesStorage(private val prefs: android.content.SharedPreferences) {
-
     fun getActivities(): List<ActivityDefinition> {
         val array = JSONArray(prefs.getString(ACTIVITIES_KEY, "[]") ?: "[]")
-        return (0 until array.length()).map { i ->
-            val item = array.getJSONObject(i)
-            val weekdays = item.getJSONArray("weekdays")
-            val monthDays = item.getJSONArray("monthDays")
-            ActivityDefinition(item.getString("id"), item.getString("title"),
-                (0 until weekdays.length()).map { weekdays.getInt(it) },
-                (0 until monthDays.length()).map { monthDays.getInt(it) }, item.getString("startDate"),
-                item.optBoolean("workdays"), item.optBoolean("weekends"), item.optBoolean("evenDays"), item.optBoolean("oddDays"))
-        }
+        return (0 until array.length()).map { decodeActivity(array.getJSONObject(it)) }
     }
 
     fun saveActivities(activities: List<ActivityDefinition>) {
@@ -57,42 +48,40 @@ class ActivitiesStorage(private val prefs: android.content.SharedPreferences) {
 
     fun writeActivities(editor: android.content.SharedPreferences.Editor, activities: List<ActivityDefinition>) {
         val array = JSONArray()
-        activities.forEach { activity ->
-            array.put(JSONObject().put("id", activity.id).put("title", activity.title)
-                .put("weekdays", JSONArray(activity.weekdays)).put("monthDays", JSONArray(activity.monthDays))
-                .put("startDate", activity.startDate).put("workdays", activity.workdays)
-                .put("weekends", activity.weekends).put("evenDays", activity.evenDays).put("oddDays", activity.oddDays))
-        }
+        activities.forEach { array.put(encodeActivity(it)) }
         editor.putString(ACTIVITIES_KEY, array.toString())
     }
 }
 
+internal fun encodeActivity(activity: ActivityDefinition): JSONObject =
+    JSONObject().put("id", activity.id).put("title", activity.title)
+        .put("weekdays", JSONArray(activity.weekdays)).put("monthDays", JSONArray(activity.monthDays))
+        .put("startDate", activity.startDate).put("workdays", activity.workdays)
+        .put("weekends", activity.weekends).put("evenDays", activity.evenDays).put("oddDays", activity.oddDays)
+
+internal fun decodeActivity(item: JSONObject): ActivityDefinition {
+    val weekdays = item.getJSONArray("weekdays")
+    val monthDays = item.getJSONArray("monthDays")
+    return ActivityDefinition(
+        item.getString("id"), item.getString("title"),
+        (0 until weekdays.length()).map { weekdays.getInt(it) },
+        (0 until monthDays.length()).map { monthDays.getInt(it) }, item.getString("startDate"),
+        item.optBoolean("workdays"), item.optBoolean("weekends"), item.optBoolean("evenDays"), item.optBoolean("oddDays")
+    )
+}
+
 @Composable
-fun ActivitiesScreen(addAtEnd: Boolean, onChanged: () -> Unit) {
+fun ActivitiesScreen(addAtEnd: Boolean) {
     val context = androidx.compose.ui.platform.LocalContext.current
     val repository = (context.applicationContext as PlanifyApp).repository
     val account by repository.accountChanged.collectAsState()
-    val storage = remember(account) { repository.activityStorage() }
-    var activities by remember(storage) { mutableStateOf(storage.getActivities()) }
-    var editing by remember { mutableStateOf<ActivityDefinition?>(null) }
-    var showEditor by remember { mutableStateOf(false) }
-    var deleting by remember { mutableStateOf<ActivityDefinition?>(null) }
-    var pendingChange by remember { mutableStateOf<Pair<ActivityDefinition, ActivityDefinition>?>(null) }
+    val activityRevision by repository.activitiesUpdatedFlow.collectAsState()
+    val activities = remember(account, activityRevision) { repository.getActivities() }
+    var editing by remember(account) { mutableStateOf<ActivityDefinition?>(null) }
+    var showEditor by remember(account) { mutableStateOf(false) }
+    var deleting by remember(account) { mutableStateOf<ActivityDefinition?>(null) }
+    var pendingChange by remember(account) { mutableStateOf<Pair<ActivityDefinition, ActivityDefinition>?>(null) }
     val scope = rememberCoroutineScope()
-
-    fun refreshList() {
-        activities = storage.getActivities()
-        onChanged()
-        if (activities.any { it.hasSchedule }) AlarmScheduler.scheduleAlarm(context)
-        else AlarmScheduler.cancelActivityAlarm(context)
-    }
-
-    fun saveList(list: List<ActivityDefinition>) {
-        scope.launch {
-            repository.saveActivities(list, account)
-            if (account == repository.accountChanged.value) refreshList()
-        }
-    }
 
     val addActivity = @Composable {
         AnimatedButton(onClick = { editing = null; showEditor = true }) {
@@ -119,18 +108,7 @@ fun ActivitiesScreen(addAtEnd: Boolean, onChanged: () -> Unit) {
                     Column(Modifier.padding(16.dp).animateContentSize()) {
                         Text(activity.title, fontSize = 20.sp, fontWeight = FontWeight.Medium)
                         Spacer(Modifier.height(8.dp))
-                        val days = activity.weekdays.mapNotNull { weekdayNames.getOrNull(it - 1) }.map { stringResource(it) }
-                        val detail = listOfNotNull(
-                            days.joinToString(", ").ifBlank { null },
-                            stringResource(R.string.activity_workdays).takeIf { activity.workdays },
-                            stringResource(R.string.activity_weekends).takeIf { activity.weekends },
-                            stringResource(R.string.activity_even).takeIf { activity.evenDays },
-                            stringResource(R.string.activity_odd).takeIf { activity.oddDays },
-                            activity.monthDays.takeIf { it.isNotEmpty() }?.let {
-                                stringResource(R.string.activity_month_days_detail, it.joinToString(", "))
-                            }
-                        ).joinToString(" · ")
-                        Text(detail.ifBlank { stringResource(R.string.activity_suggestions_only) }, style = MaterialTheme.typography.bodyLarge)
+                        Text(activityScheduleLabel(activity), style = MaterialTheme.typography.bodyLarge)
                         Spacer(Modifier.height(16.dp))
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically) {
@@ -156,15 +134,15 @@ fun ActivitiesScreen(addAtEnd: Boolean, onChanged: () -> Unit) {
     fun updateActivity(old: ActivityDefinition, updated: ActivityDefinition, updateSchedule: Boolean) {
         scope.launch {
             repository.updateActivity(old, updated, updateSchedule, account)
-            if (account == repository.accountChanged.value) refreshList()
         }
     }
     if (showEditor) ActivityEditor(editing, onDismiss = { showEditor = false }) { activity ->
         val old = editing
         if (old != null && (old.copy(title = activity.title) != activity)) {
             pendingChange = old to activity
-        } else if (old == null) saveList(activities + activity)
-        else updateActivity(old, activity, false)
+        } else if (old == null) {
+            scope.launch { repository.mutateActivities(account) { it + activity } }
+        } else updateActivity(old, activity, false)
         showEditor = false
     }
     pendingChange?.let { (old, updated) ->
@@ -185,13 +163,34 @@ fun ActivitiesScreen(addAtEnd: Boolean, onChanged: () -> Unit) {
     deleting?.let { activity ->
         AlertDialog(onDismissRequest = { deleting = null }, title = { Text(stringResource(R.string.activity_delete)) },
             text = { Text(stringResource(R.string.activity_delete_confirm, activity.title)) },
-            confirmButton = { TextButton(onClick = { saveList(activities.filterNot { it.id == activity.id }); deleting = null }) { Text(stringResource(R.string.activity_delete)) } },
+            confirmButton = {
+                TextButton(onClick = {
+                    deleting = null
+                    scope.launch { repository.mutateActivities(account) { list -> list.filterNot { it.id == activity.id } } }
+                }) { Text(stringResource(R.string.activity_delete)) }
+            },
             dismissButton = { TextButton(onClick = { deleting = null }) { Text(stringResource(R.string.button_cancel)) } })
     }
 }
 
 private val weekdayNames = listOf(R.string.activity_mon, R.string.activity_tue, R.string.activity_wed,
     R.string.activity_thu, R.string.activity_fri, R.string.activity_sat, R.string.activity_sun)
+
+@Composable
+internal fun activityScheduleLabel(activity: ActivityDefinition): String {
+    val days = activity.weekdays.mapNotNull { weekdayNames.getOrNull(it - 1) }.map { stringResource(it) }
+    val detail = listOfNotNull(
+        days.joinToString(", ").ifBlank { null },
+        stringResource(R.string.activity_workdays).takeIf { activity.workdays },
+        stringResource(R.string.activity_weekends).takeIf { activity.weekends },
+        stringResource(R.string.activity_even).takeIf { activity.evenDays },
+        stringResource(R.string.activity_odd).takeIf { activity.oddDays },
+        activity.monthDays.takeIf { it.isNotEmpty() }?.let {
+            stringResource(R.string.activity_month_days_detail, it.joinToString(", "))
+        }
+    ).joinToString(" · ")
+    return detail.ifBlank { stringResource(R.string.activity_suggestions_only) }
+}
 
 @Composable
 private fun ActivityEditor(activity: ActivityDefinition?, onDismiss: () -> Unit, onSave: (ActivityDefinition) -> Unit) {

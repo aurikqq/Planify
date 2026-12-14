@@ -127,7 +127,7 @@ fun HistoryScreen() {
         modifier = Modifier
             .fillMaxSize()
             .animateContentSize()
-            //.snowfall()
+            .snowfall()
     ) {
         if (uiState.plansList.isNotEmpty()) {
             itemsIndexed(uiState.plansList, key = { index, _ -> historyKeys[index] }) { _, plan ->

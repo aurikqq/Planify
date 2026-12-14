@@ -25,6 +25,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -43,6 +44,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.AccountCircle
+import androidx.compose.material.icons.filled.AcUnit
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.InvertColors
@@ -78,6 +80,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -86,6 +89,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -98,7 +102,8 @@ import androidx.credentials.exceptions.GetCredentialCancellationException
 import androidx.credentials.exceptions.GetCredentialException
 import androidx.credentials.exceptions.NoCredentialException
 import com.aurikqq.planify.AlarmScheduler
-import com.aurikqq.planify.CHANGELOG
+import com.aurikqq.planify.LocalSeasonalEffects
+import com.aurikqq.planify.snowfall
 import com.aurikqq.planify.MAX_PLANS_NOTIFICATION_HOURS
 import com.aurikqq.planify.ScreenTopBar
 import com.aurikqq.planify.R
@@ -110,8 +115,6 @@ import com.aurikqq.planify.isTablet
 import com.aurikqq.planify.ui.theme.PlanifyTheme
 import com.aurikqq.planify.viewmodels.SettingsScreenViewModel
 import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
-import com.google.firebase.auth.FirebaseAuth
-import com.google.firebase.auth.GoogleAuthProvider
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
 import com.google.android.libraries.identity.googleid.GoogleIdTokenParsingException
 import kotlinx.coroutines.delay
@@ -124,6 +127,7 @@ data class SettingsScreenUiState (
     val plansNotificationsCooldown: Float = 2f,
     val resetNotificationsEnabled: Boolean = true,
     val isDarkThemeOn: Boolean = false,
+    val seasonalEffectsEnabled: Boolean = true,
     val isSignedIn: Boolean = false,
     val email: String = "null",
     val plansPrefix: String = "--",
@@ -141,10 +145,12 @@ fun SettingsScreen(viewModel: SettingsScreenViewModel) {
     var isChangelogShown by remember { mutableStateOf(false) }
     var isThemeModalSheetShown by remember { mutableStateOf(false) }
     var isSignInBottomSheetShown by remember { mutableStateOf(false) }
-    var confirmLogout by remember { mutableStateOf(false) }
+    var confirmLogout by rememberSaveable { mutableStateOf(false) }
+    var comparingRecords by rememberSaveable { mutableStateOf(false) }
+    val signInReview by viewModel.signInReview.collectAsState()
+    val signingOut by viewModel.signingOut.collectAsState()
     val syncConflicts by viewModel.syncConflicts.collectAsState()
     var showSyncConflicts by remember { mutableStateOf(false) }
-    var isSyncAlertModalShown by remember { mutableStateOf(false) }
     var isPrefixInputShown by remember { mutableStateOf(false) }
     var isPrefixInfoBottomSheetShown by remember { mutableStateOf(false) }
 
@@ -153,17 +159,30 @@ fun SettingsScreen(viewModel: SettingsScreenViewModel) {
     var tempResetNotificationsEnabled by remember(uiState.resetNotificationsEnabled) { mutableStateOf(uiState.resetNotificationsEnabled) }
 
     if (confirmLogout && uiState.isSignedIn) {
-        AlertDialog(
-            onDismissRequest = { confirmLogout = false },
-            title = { Text(stringResource(R.string.logout_confirm_title)) },
-            text = { Text(stringResource(R.string.logout_confirm_text)) },
-            confirmButton = { TextButton(onClick = {
-                confirmLogout = false
-                viewModel.logOut()
-            }) { Text(stringResource(R.string.button_log_out)) } },
-            dismissButton = { TextButton(onClick = { confirmLogout = false }) {
-                Text(stringResource(R.string.button_cancel))
-            } }
+        SignOutRecordsDialog(
+            busy = signingOut,
+            onDismiss = { confirmLogout = false },
+            onConfirm = { choice -> viewModel.logOut(choice) { confirmLogout = false } }
+        )
+    }
+
+    val review = signInReview.review
+    if (review != null) {
+        SignInRecordsDialog(
+            visible = !comparingRecords,
+            busy = signInReview.loading,
+            onCompare = { comparingRecords = true },
+            onDismiss = viewModel::cancelSignInReview,
+            onConfirm = viewModel::completeSignIn
+        )
+        if (comparingRecords) {
+            AccountComparisonScreen(review.guest, review.account) { comparingRecords = false }
+        }
+    } else if (signInReview.loading || signInReview.failed) {
+        AccountReviewStatusDialog(
+            loading = signInReview.loading,
+            onRetry = viewModel::retrySignInReview,
+            onDismiss = viewModel::cancelSignInReview
         )
     }
 
@@ -187,15 +206,8 @@ fun SettingsScreen(viewModel: SettingsScreenViewModel) {
         if (isChangelogShown) {
             AlertDialog(
                 onDismissRequest = { isChangelogShown = false },
-                title = {
-                    Text(stringResource(R.string.changelog_dialog_title))
-                },
-                text = {
-                LazyColumn {
-                    item {
-                        Text(CHANGELOG)
-                    } }
-                },
+                title = { ChangelogTitle() },
+                text = { ChangelogContent() },
                 confirmButton = {
                     AnimatedTextButton(onClick = { isChangelogShown = false }) {
                         Text(stringResource(R.string.button_got_it))
@@ -210,14 +222,6 @@ fun SettingsScreen(viewModel: SettingsScreenViewModel) {
 
         if (isSignInBottomSheetShown) {
             SignInBottomSheet(viewModel, stringResource(R.string.default_web_client_id)) { isSignInBottomSheetShown = false }
-        }
-
-        if (isSyncAlertModalShown) {
-            SyncAlertModal(onClick = {
-                isSignInBottomSheetShown = true
-                isSyncAlertModalShown = false
-            },
-            onDismiss = { isSyncAlertModalShown = false })
         }
 
         if (isPrefixInputShown) {
@@ -239,7 +243,8 @@ fun SettingsScreen(viewModel: SettingsScreenViewModel) {
             modifier = Modifier
                 .fillMaxSize()
                 .padding(top = innerPadding.calculateTopPadding())
-                .background(MaterialTheme.colorScheme.background),
+                .background(MaterialTheme.colorScheme.background)
+                .snowfall(),
             contentPadding = PaddingValues(
                     start = if (isTablet(context)) 64.dp else 0.dp,
                     end = if (isTablet(context)) 64.dp else 0.dp,
@@ -260,7 +265,9 @@ fun SettingsScreen(viewModel: SettingsScreenViewModel) {
                         label = "accountCard"
                     ) { email ->
                         if (email == null) {
-                            SignInOffer(enabled = !uiState.isSignedIn) { isSyncAlertModalShown = true }
+                            SignInOffer(enabled = !uiState.isSignedIn && !signInReview.loading && !isSignInBottomSheetShown) {
+                                isSignInBottomSheetShown = true
+                            }
                         } else {
                             AccountInfo(email, enabled = uiState.isSignedIn) { confirmLogout = true }
                         }
@@ -434,6 +441,7 @@ fun SettingsScreen(viewModel: SettingsScreenViewModel) {
                             indication = ripple(bounded = true)
                         )
                     )
+                    SeasonalEffectsSetting(uiState.seasonalEffectsEnabled, viewModel::setSeasonalEffectsEnabled)
                 }
             }
 
@@ -630,7 +638,11 @@ private fun AccountInfo(email: String, enabled: Boolean, onLogout: () -> Unit) {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ThemeModalSheet(uiState: SettingsScreenUiState, viewModel: SettingsScreenViewModel, onDismiss: () -> Unit) {
-    val pics = listOf(R.drawable.heart)
+    val seasonal = LocalSeasonalEffects.current
+    val decoration = remember(seasonal) {
+        if (seasonal) listOf(R.drawable.snowflake, R.drawable.heart, R.drawable.christmas_hat, R.drawable.christmas_tree).random()
+        else R.drawable.heart
+    }
 
     val isInDarkTheme = uiState.isDarkThemeOn
     ModalBottomSheet(onDismissRequest = onDismiss) {
@@ -657,7 +669,7 @@ fun ThemeModalSheet(uiState: SettingsScreenUiState, viewModel: SettingsScreenVie
 
                 Spacer(Modifier.size(24.dp))
                 Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxWidth()) {
-                    Image(painterResource(pics.random()), null, modifier = Modifier.size(32.dp))
+                    Image(painterResource(decoration), null, modifier = Modifier.size(32.dp))
                 }
                 Spacer(Modifier.size(8.dp))
             }
@@ -746,30 +758,6 @@ fun ThemeBox(title: String, isSelected: Boolean, onClick: () -> Unit) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun SyncAlertModal(onClick: () -> Unit, onDismiss: () -> Unit) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = {
-            Text(stringResource(R.string.sync_alert_title))
-        },
-        text = {
-            Text(stringResource(R.string.sync_alert_desc))
-        },
-        confirmButton = {
-            AnimatedElevatedButton(onClick = onClick) {
-                Text(stringResource(R.string.button_continue))
-            }
-        },
-        dismissButton = {
-            AnimatedTextButton(onClick = onDismiss) {
-                Text(stringResource(R.string.button_cancel_sync))
-            }
-        }
-    )
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
 fun PrefixInputModal(currentPrefix: String, onClick: (String) -> Unit, onDismiss: () -> Unit) {
     var tempPrefix by remember { mutableStateOf(currentPrefix) }
 
@@ -842,6 +830,17 @@ fun PrefixInfoBottomSheet(prefix: String, onDismiss: () -> Unit) {
             }
         }
     }
+}
+
+@Composable
+internal fun SeasonalEffectsSetting(enabled: Boolean, onChange: (Boolean) -> Unit) {
+    ListItem(
+        headlineContent = { Text(stringResource(R.string.setting_seasonal_effects)) },
+        supportingContent = { Text(stringResource(R.string.setting_seasonal_effects_description)) },
+        leadingContent = { Icon(Icons.Default.AcUnit, contentDescription = null) },
+        trailingContent = { Switch(checked = enabled, onCheckedChange = null) },
+        modifier = Modifier.toggleable(value = enabled, role = Role.Switch, onValueChange = onChange)
+    )
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -921,22 +920,7 @@ suspend fun signIn(viewModel: SettingsScreenViewModel,request: GetCredentialRequ
             credential.type == GoogleIdTokenCredential.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL
         ) {
             val googleCredential = GoogleIdTokenCredential.createFrom(credential.data)
-            val firebaseCredential = GoogleAuthProvider.getCredential(googleCredential.idToken, null)
-            FirebaseAuth.getInstance().signInWithCredential(firebaseCredential)
-                .addOnSuccessListener { result ->
-                    val email = result.user?.email
-                    if (!email.isNullOrBlank()) {
-                        viewModel.logIn(email)
-                        Toast.makeText(context, context.getString(R.string.toast_sign_in_success), Toast.LENGTH_SHORT).show()
-                    } else {
-                        FirebaseAuth.getInstance().signOut()
-                        Toast.makeText(context, context.getString(R.string.toast_sign_in_failed), Toast.LENGTH_SHORT).show()
-                    }
-                }
-                .addOnFailureListener { error ->
-                    Log.e(TAG, "Firebase sign in failed", error)
-                    Toast.makeText(context, context.getString(R.string.toast_sign_in_failed), Toast.LENGTH_SHORT).show()
-                }
+            viewModel.authenticate(googleCredential.idToken)
         } else {
             Toast.makeText(context, context.getString(R.string.toast_sign_in_failed), Toast.LENGTH_SHORT).show()
         }

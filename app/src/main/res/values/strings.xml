@@ -39,6 +39,7 @@
     <string name="bottom_text_no_plans_2">A new day is ahead, and yesterday has come to an end. Time to think about today\'s to-do list!</string>
     <string name="bottom_text_no_plans_xmas">It might not look like it outside, but Planify is already in the Christmas spirit. Don\'t forget about yourself – especially at this time of year ❄️</string>
     <string name="bottom_text_no_plans_xmas_2">it\'s cold outside.\nstay warm inside ❤️</string>
+    <string name="bottom_text_no_plans_xmas_3" translatable="false">Let it snow, let it snow, let it snow…</string>
     <string name="bottom_text_no_plans_xmas_4">Happy holidays!</string>
     <string name="bottom_text_no_plans_xmas_5">In the new year, all your plans will surely come true, and your efforts will pay off.</string>
 
@@ -83,10 +84,7 @@
     <string name="account_info_title">Your Account</string>
     <string name="account_info_desc">Plans and notes sync with your other devices through this Google account – everything is safe.</string>
     <string name="button_log_out">Log out</string>
-    <string name="sync_alert_title">Wait…</string>
-    <string name="sync_alert_desc">If the account you sign in to has saved plans or notes, they will overwrite what\'s saved on this device!\n\nWrite them down somewhere to move them to the account later.</string>
     <string name="button_continue">Continue</string>
-    <string name="button_cancel_sync">Cancel</string>
     <string name="prefix_dialog_title">What prefix do you want?</string>
     <string name="button_save">Save</string>
     <string name="button_cancel">Cancel</string>
@@ -165,10 +163,38 @@
     <string name="history_delete_title">Delete plans from history?</string>
     <string name="history_delete_confirm">Delete plans for %1$s from history?</string>
     <string name="logout_confirm_title">Log out?</string>
-    <string name="logout_confirm_text">Planify will stop syncing with your Google account on this device.</string>
     <string name="updater_incompatible">This update uses a different signing key or package. Install a compatible Planify build.</string>
     <string name="sync_conflict_title">Sync conflicts</string>
     <string name="sync_conflict_description">Some items changed on another device. Choose which version to keep for all conflicting items.</string>
     <string name="sync_conflict_keep_local">Keep this device</string>
     <string name="sync_conflict_use_cloud">Use cloud version</string>
+    <string name="account_sign_in_choice_title">Data after sign-in</string>
+    <string name="account_sign_in_choice_description">Compare both sets before choosing. When merging, priority determines which version to use if the same record differs.</string>
+    <string name="account_compare">Compare data</string>
+    <string name="account_merge_account_first">Merge with priority for account data</string>
+    <string name="account_merge_guest_first">Merge with priority for old data</string>
+    <string name="account_use_only_account">Use only account data</string>
+    <string name="account_replace_with_guest">Replace account data with old data</string>
+    <string name="account_sign_out_choice_description">Choose which records to use on this device after signing out. Your account data stays in the account.</string>
+    <string name="account_logout_copy">Keep account data on this device</string>
+    <string name="account_logout_restore">Restore data from before sign-in</string>
+    <string name="account_logout_clear">Remove all local records after sign-out</string>
+    <string name="account_old">Old data</string>
+    <string name="account_new">New account</string>
+    <string name="account_exit_comparison">Exit</string>
+    <string name="account_history">History</string>
+    <string name="account_untitled_note">Untitled note</string>
+    <string name="account_draft">Draft</string>
+    <string name="account_section_count">%1$s (%2$d)</string>
+    <string name="account_no_entries">No entries</string>
+    <string name="account_activity_start">From %1$s</string>
+    <string name="account_collapse">Collapse</string>
+    <string name="account_expand">Expand</string>
+    <string name="account_loading">Loading account data…</string>
+    <string name="account_load_failed">Could not load the account data. Check your connection and try again.</string>
+    <string name="account_retry">Try again</string>
+    <string name="account_records_changed">The records have changed. Compare them again before continuing.</string>
+    <string name="account_records_save_failed">Could not save your choice. Try again.</string>
+    <string name="setting_seasonal_effects">Seasonal effects</string>
+    <string name="setting_seasonal_effects_description">Shows or hides New Year effects during the holiday period.</string>
 </resources>

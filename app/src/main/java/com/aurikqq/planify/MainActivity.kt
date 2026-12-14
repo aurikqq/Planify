@@ -285,13 +285,17 @@ fun AppActivity(initialDarkTheme: Boolean = isSystemInDarkTheme()) {
     val uiState by viewModel.uiState.collectAsState()
     val settingsUiState by settingsViewModel.uiState.collectAsState()
     val account by repository.accountChanged.collectAsState()
+    val activityRevision by repository.activitiesUpdatedFlow.collectAsState()
     val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
     LaunchedEffect(uiState.loaded, account) {
         if (!uiState.loaded) return@LaunchedEffect
         androidx.compose.runtime.withFrameNanos { }
+        AlarmScheduler.restoreMissingReminders(context, repository)
+    }
+    LaunchedEffect(uiState.loaded, account, activityRevision) {
+        if (!uiState.loaded) return@LaunchedEffect
         val scheduled = kotlinx.coroutines.withContext(Dispatchers.IO) { repository.getActivities().any { it.hasSchedule } }
         if (scheduled) AlarmScheduler.scheduleAlarm(context) else AlarmScheduler.cancelActivityAlarm(context)
-        AlarmScheduler.restoreMissingReminders(context, repository)
         viewModel.refreshActivities()
     }
     LaunchedEffect(uiState.loaded, account, lifecycle) {
@@ -303,12 +307,16 @@ fun AppActivity(initialDarkTheme: Boolean = isSystemInDarkTheme()) {
         }
     }
 
-    LaunchedEffect(Unit) {
-        while (true) {
-            val now = java.time.ZonedDateTime.now()
-            val nextDay = now.toLocalDate().plusDays(1).atStartOfDay(now.zone)
-            kotlinx.coroutines.delay(java.time.Duration.between(now, nextDay).toMillis().coerceIn(1000L, 60_000L))
-            viewModel.refreshCurrentDay()
+    var localDate by remember { mutableStateOf(java.time.LocalDate.now()) }
+    LaunchedEffect(lifecycle) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (true) {
+                val now = java.time.ZonedDateTime.now()
+                localDate = now.toLocalDate()
+                val nextDay = now.toLocalDate().plusDays(1).atStartOfDay(now.zone)
+                kotlinx.coroutines.delay(java.time.Duration.between(now, nextDay).toMillis().coerceIn(1000L, 60_000L))
+                viewModel.refreshCurrentDay()
+            }
         }
     }
     val tabletMode = isTablet(context)
@@ -326,7 +334,10 @@ fun AppActivity(initialDarkTheme: Boolean = isSystemInDarkTheme()) {
         controller.isAppearanceLightStatusBars = !settingsUiState.isDarkThemeOn
         controller.isAppearanceLightNavigationBars = !settingsUiState.isDarkThemeOn
     }
-    PlanifyTheme(darkTheme = settingsUiState.isDarkThemeOn) {
+    PlanifyTheme(
+        darkTheme = settingsUiState.isDarkThemeOn,
+        seasonalEffectsVisible = settingsUiState.seasonalEffectsEnabled && isHolidaySeason(localDate)
+    ) {
         if (!tabletMode) {
             ModalNavigationDrawer(
                 drawerState = drawerState,
@@ -371,7 +382,7 @@ fun AppActivity(initialDarkTheme: Boolean = isSystemInDarkTheme()) {
                                     )
                                 }
                                 composable(route = ACTIVITIES_SCREEN) {
-                                    ActivitiesScreen(settingsUiState.isNotesButtonAtEnd, onChanged = { viewModel.refreshActivities() })
+                                    ActivitiesScreen(settingsUiState.isNotesButtonAtEnd)
                                 }
                                 composable(route = SUMMARY_SCREEN) {
                                     SummaryScreen(repository, viewModel)
@@ -437,7 +448,7 @@ fun AppActivity(initialDarkTheme: Boolean = isSystemInDarkTheme()) {
                                     )
                                 }
                                 composable(route = ACTIVITIES_SCREEN) {
-                                    ActivitiesScreen(settingsUiState.isNotesButtonAtEnd, onChanged = { viewModel.refreshActivities() })
+                                    ActivitiesScreen(settingsUiState.isNotesButtonAtEnd)
                                 }
                                 composable(route = SUMMARY_SCREEN) {
                                     SummaryScreen(repository, viewModel)
@@ -483,13 +494,12 @@ private fun NavController.navigateTopLevel(route: String) {
 @Composable
 fun BottomBar(navController: NavController, onNavigate: (String) -> Unit) {
     Box {
-//        Image(painterResource(
-//            R.drawable.christmas_tree),
-//            null,
-//            modifier = Modifier
-//                .size(48.dp)
-//                .offset(44.dp, (-43).dp)
-//        )
+        if (LocalSeasonalEffects.current) {
+            Image(
+                painterResource(R.drawable.christmas_tree), contentDescription = null,
+                modifier = Modifier.size(48.dp).offset(44.dp, (-43).dp)
+            )
+        }
 
         BottomAppBar(
             windowInsets = BottomAppBarDefaults.windowInsets,

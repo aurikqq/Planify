@@ -4,6 +4,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableDoubleStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
@@ -24,6 +25,8 @@ import androidx.lifecycle.repeatOnLifecycle
 import java.util.concurrent.ThreadLocalRandom
 import kotlin.math.PI
 import kotlin.math.cos
+import java.time.LocalDate
+import java.time.Month
 import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlin.time.Duration.Companion.nanoseconds
@@ -31,7 +34,13 @@ import kotlin.time.Duration.Companion.nanoseconds
 private const val baseSpeedPxAt60Fps = 4
 private const val baseFrameDurationMillis = 2
 
+internal val LocalSeasonalEffects = compositionLocalOf { false }
+
+internal fun isHolidaySeason(date: LocalDate): Boolean =
+    date.month == Month.DECEMBER || (date.month == Month.JANUARY && date.dayOfMonth <= 14)
+
 internal fun Modifier.snowfall() = composed {
+    if (!LocalSeasonalEffects.current) return@composed this
     var snowflakesState by remember {
         mutableStateOf(SnowflakesState(-1, IntSize(0, 0)))
     }
@@ -120,10 +129,12 @@ internal data class SnowflakesState(
     }
 }
 
-private val snowflakePaint = Paint().apply {
-    isAntiAlias = true
-    color = Color.White
-    style = PaintingStyle.Fill
+private val snowflakePaint by lazy {
+    Paint().apply {
+        isAntiAlias = true
+        color = Color.White
+        style = PaintingStyle.Fill
+    }
 }
 
 internal class Snowflake(

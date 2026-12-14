@@ -16,6 +16,7 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -28,12 +29,15 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.InlineTextContent
+import androidx.compose.foundation.text.appendInlineContent
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.EditCalendar
@@ -62,17 +66,24 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLocale
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.Placeholder
+import androidx.compose.ui.text.PlaceholderVerticalAlign
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.viewmodel.compose.viewModel
+import coil.compose.AsyncImage
 import com.aurikqq.planify.CHANGELOG
+import com.aurikqq.planify.LocalSeasonalEffects
 import com.aurikqq.planify.PlanifyApp
 import com.aurikqq.planify.PREFERENCES_NAME
 import com.aurikqq.planify.R
@@ -319,12 +330,7 @@ private fun PlanifyDrawerTitle() {
             tint = MaterialTheme.colorScheme.primary
         )
         Spacer(Modifier.size(8.dp))
-        Text(
-            text = "Planify",
-            fontSize = 22.sp,
-            fontWeight = FontWeight.Bold,
-            color = MaterialTheme.colorScheme.primary
-        )
+        PlanifyTitle()
     }
 }
 
@@ -353,68 +359,69 @@ private fun DrawerActions(uiState: PlansScreenUiState, viewModel: PlansScreenVie
     }
 }
 
-//@Composable
-//fun PlanifyTitle() {
-//    val inline = mapOf(
-//        "hat" to InlineTextContent(
-//            Placeholder(
-//                width = 20.sp,
-//                height = 26.sp,
-//                placeholderVerticalAlign = PlaceholderVerticalAlign.TextTop
-//            )
-//        ) {
-//            Box {
-//                Text(
-//                    text = "y",
-//                    fontSize = 22.sp,
-//                    fontWeight = FontWeight.Bold,
-//                    color = MaterialTheme.colorScheme.primary
-//                )
-////                Image(
-////                    painterResource(R.drawable.christmas_hat),
-////                    null,
-////                    modifier = Modifier
-////                        .size(20.dp)
-////                        .align(Alignment.TopCenter)
-////                        .offset(2.dp, (-5).dp)
-////                        .graphicsLayer { scaleX = -1f }
-////                        .rotate(-20f)
-////                )
-//            }
-//        }
-//    )
-//    Text(
-//        text = buildAnnotatedString {
-//            append("Planif")
-//            appendInlineContent("hat")
-//        },
-//        inlineContent = inline,
-//        fontSize = 22.sp,
-//        fontWeight = FontWeight.Bold,
-//        color = MaterialTheme.colorScheme.primary
-//    )
-//}
+@Composable
+private fun PlanifyTitle() {
+    val color = MaterialTheme.colorScheme.primary
+    if (!LocalSeasonalEffects.current) {
+        Text("Planify", fontSize = 22.sp, fontWeight = FontWeight.Bold, color = color)
+        return
+    }
+
+    val hat = InlineTextContent(Placeholder(20.sp, 26.sp, PlaceholderVerticalAlign.TextTop)) {
+        Box {
+            Text("y", fontSize = 22.sp, fontWeight = FontWeight.Bold, color = color)
+            Image(
+                painterResource(R.drawable.christmas_hat), contentDescription = null,
+                modifier = Modifier.size(20.dp).align(Alignment.TopCenter).offset(2.dp, (-5).dp)
+                    .graphicsLayer { scaleX = -1f }.rotate(-20f)
+            )
+        }
+    }
+    Text(
+        text = buildAnnotatedString {
+            append("Planif")
+            appendInlineContent("hat", "y")
+        },
+        inlineContent = mapOf("hat" to hat),
+        fontSize = 22.sp,
+        fontWeight = FontWeight.Bold,
+        color = color
+    )
+}
 
 @Composable
 fun UpdateDialog(onClickOrDismiss: () -> Unit) {
     AlertDialog(
         onDismissRequest = onClickOrDismiss,
-        title = {
-            Text(stringResource(R.string.changelog_dialog_title))
-        },
-        text = {
-            LazyColumn {
-                item {
-                    Text(CHANGELOG)
-                }
-            }
-        },
+        title = { ChangelogTitle() },
+        text = { ChangelogContent() },
         confirmButton = {
             AnimatedTextButton(onClick = onClickOrDismiss) {
                 Text(stringResource(R.string.button_got_it))
             }
         }
     )
+}
+
+@Composable
+internal fun ChangelogTitle() {
+    val title = stringResource(R.string.changelog_dialog_title)
+    Text(if (LocalSeasonalEffects.current) "🎄 $title" else title)
+}
+
+@Composable
+internal fun ChangelogContent() {
+    val seasonal = LocalSeasonalEffects.current
+    LazyColumn {
+        item { Text(CHANGELOG) }
+        if (seasonal) item {
+            AsyncImage(
+                model = "https://i.pinimg.com/736x/26/90/2d/26902dc92d66500f3bab3f602d3fe4f2.jpg",
+                contentDescription = null,
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
+    }
 }
 
 @Composable
