@@ -169,12 +169,12 @@
     <string name="sync_conflict_keep_local">Keep this device</string>
     <string name="sync_conflict_use_cloud">Use cloud version</string>
     <string name="account_sign_in_choice_title">Data after sign-in</string>
-    <string name="account_sign_in_choice_description">Compare both sets before choosing. When merging, priority determines which version to use if the same record differs.</string>
+    <string name="account_sign_in_choice_description">Compare both sets before choosing. When merging, priority decides which version of a matching record to keep. When replacing, only the selected set is used.</string>
     <string name="account_compare">Compare data</string>
-    <string name="account_merge_account_first">Merge with priority for account data</string>
-    <string name="account_merge_guest_first">Merge with priority for old data</string>
-    <string name="account_use_only_account">Use only account data</string>
-    <string name="account_replace_with_guest">Replace account data with old data</string>
+    <string name="account_merge">Merge data</string>
+    <string name="account_replace">Replace data</string>
+    <string name="account_priority">Priority</string>
+    <string name="account_new_data">New data</string>
     <string name="account_sign_out_choice_description">Choose which records to use on this device after signing out. Your account data stays in the account.</string>
     <string name="account_logout_copy">Keep account data on this device</string>
     <string name="account_logout_restore">Restore data from before sign-in</string>

@@ -39,6 +39,8 @@ class PlansScreenViewModel(private val repo: Repository) : ViewModel() {
 
     private val dateFormat = DateTimeFormatter.ofPattern("dd_MM_uuuu", Locale.ROOT)
     private val maintenance = kotlinx.coroutines.sync.Mutex()
+    private val dayRemoval = kotlinx.coroutines.sync.Mutex()
+    private val selectionHistory = DaySelectionHistory()
     private val savingDrafts = mutableSetOf<Pair<String, String>>()
 
     init {
@@ -58,12 +60,14 @@ class PlansScreenViewModel(private val repo: Repository) : ViewModel() {
             repo.accountChanged.collect { account ->
                 if (account != lastAccount) {
                     lastAccount = account
+                    selectionHistory.clear()
                     val today = LocalDate.now().format(dateFormat)
                     _uiState.update { it.copy(
                         selectedPickerDate = today, currentDate = today,
                         plansForSelectedDate = repo.getPlansForDate(today), havePlans = repo.havePlansForDate(today),
                         tempPlanInput = repo.getTempPlans(today), isPlanEditing = repo.isEditingPlans(today),
-                        activities = emptyList(), days = emptyList(), plansPrefix = repo.getPlansPrefix(),
+                        activities = emptyList(), days = emptyList(), isDaysListEditing = false,
+                        plansPrefix = repo.getPlansPrefix(),
                         isSignedIn = repo.getIsSignedIn(), email = account
                     ) }
                 }
@@ -140,15 +144,18 @@ class PlansScreenViewModel(private val repo: Repository) : ViewModel() {
     }
 
     fun selectDate(date: String) {
-        val plans = repo.getPlansForDate(date)
-        val havePlans = repo.havePlansForDate(date)
-        if (date.isBlank() || date == _uiState.value.selectedPickerDate) return
+        val state = _uiState.value
+        if (date.isBlank() || date == state.selectedPickerDate || state.email != repo.accountChanged.value) return
+        selectionHistory.onSelection(state.selectedPickerDate, date)
+        showSelectedDay(date)
+    }
 
+    private fun showSelectedDay(date: String) {
         _uiState.update {
-            it.copy (
+            it.copy(
                 selectedPickerDate = date,
-                plansForSelectedDate = plans,
-                havePlans = havePlans,
+                plansForSelectedDate = repo.getPlansForDate(date),
+                havePlans = repo.havePlansForDate(date),
                 isPlanEditing = repo.isEditingPlans(date),
                 tempPlanInput = repo.getTempPlans(date)
             )
@@ -278,7 +285,16 @@ class PlansScreenViewModel(private val repo: Repository) : ViewModel() {
     fun removeDay(day: Pair<String, String>, removePlansForCurrentDate: Boolean = true) {
         val owner = _uiState.value.email
         if (owner != repo.accountChanged.value) return
-        viewModelScope.launch { repo.removeSelectedDay(day.second, removePlansForCurrentDate, owner) }
+        viewModelScope.launch {
+            dayRemoval.withLock {
+                val remaining = repo.removeSelectedDay(day.second, removePlansForCurrentDate, owner) ?: return@withLock
+                if (owner != repo.accountChanged.value) return@withLock
+                val state = _uiState.value
+                selectionHistory.onRemoval(day.second, state.selectedPickerDate, state.currentDate,
+                    remaining.mapTo(mutableSetOf()) { it.second })?.let(::showSelectedDay)
+                if (remaining.isEmpty()) setIsDaysListEditing(false)
+            }
+        }
     }
 
     fun tempPlans(plans: String) {
@@ -326,4 +342,24 @@ class PlansScreenViewModel(private val repo: Repository) : ViewModel() {
     fun isOnline() : Boolean {
         return repo.isOnline()
     }
+}
+
+internal class DaySelectionHistory {
+    private val previous = linkedSetOf<String>()
+
+    fun onSelection(from: String, to: String) {
+        previous.remove(to)
+        if (from.isNotEmpty()) {
+            previous.remove(from)
+            previous.add(from)
+        }
+    }
+
+    fun onRemoval(removed: String, selected: String, today: String, remaining: Set<String>): String? {
+        previous.retainAll(remaining + today)
+        if (removed != selected) return null
+        return previous.lastOrNull()?.also { previous.remove(it) } ?: today
+    }
+
+    fun clear() = previous.clear()
 }

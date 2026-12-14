@@ -103,7 +103,6 @@ import androidx.credentials.exceptions.GetCredentialException
 import androidx.credentials.exceptions.NoCredentialException
 import com.aurikqq.planify.AlarmScheduler
 import com.aurikqq.planify.LocalSeasonalEffects
-import com.aurikqq.planify.snowfall
 import com.aurikqq.planify.MAX_PLANS_NOTIFICATION_HOURS
 import com.aurikqq.planify.ScreenTopBar
 import com.aurikqq.planify.R
@@ -202,7 +201,11 @@ fun SettingsScreen(viewModel: SettingsScreenViewModel) {
         )
     }
 
-    Scaffold(topBar = { SettingsTopBar() }) { innerPadding ->
+    Scaffold(
+        topBar = { SettingsTopBar() },
+        containerColor = Color.Transparent,
+        contentColor = MaterialTheme.colorScheme.onBackground
+    ) { innerPadding ->
         if (isChangelogShown) {
             AlertDialog(
                 onDismissRequest = { isChangelogShown = false },
@@ -242,9 +245,7 @@ fun SettingsScreen(viewModel: SettingsScreenViewModel) {
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(top = innerPadding.calculateTopPadding())
-                .background(MaterialTheme.colorScheme.background)
-                .snowfall(),
+                .padding(top = innerPadding.calculateTopPadding()),
             contentPadding = PaddingValues(
                     start = if (isTablet(context)) 64.dp else 0.dp,
                     end = if (isTablet(context)) 64.dp else 0.dp,

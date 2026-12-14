@@ -2,14 +2,10 @@ package com.aurikqq.planify.screens
 
 import android.content.Context
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.MutableTransitionState
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.expandVertically
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -60,7 +56,10 @@ import com.aurikqq.planify.PREFERENCES_NAME
 import com.aurikqq.planify.R
 import com.aurikqq.planify.Repository
 import com.aurikqq.planify.components.PlansUnit
-import com.aurikqq.planify.snowfall
+import com.aurikqq.planify.components.CardMotionMillis
+import com.aurikqq.planify.components.CardPlacement
+import com.aurikqq.planify.components.cardCollapse
+import com.aurikqq.planify.components.cardExpand
 import com.aurikqq.planify.viewmodels.HistoryScreenViewModel
 import com.aurikqq.planify.viewmodels.HistoryScreenViewModelFactory
 
@@ -116,6 +115,7 @@ fun HistoryScreen() {
         }
     }
 
+    val cardPlacement = remember { CardPlacement() }
     val height by animateDpAsState(if (uiState.plansList.isNotEmpty()) 24.dp else 48.dp, tween())
     LazyColumn(
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -126,17 +126,17 @@ fun HistoryScreen() {
         ),
         modifier = Modifier
             .fillMaxSize()
-            .animateContentSize()
-            .snowfall()
     ) {
         if (uiState.plansList.isNotEmpty()) {
             itemsIndexed(uiState.plansList, key = { index, _ -> historyKeys[index] }) { _, plan ->
                 var isCardExpanded by rememberSaveable(plan.second) { mutableStateOf(false) }
-                val deg by animateFloatAsState(if (isCardExpanded) 180f else 0f)
+                val expansion = remember { MutableTransitionState(isCardExpanded) }
+                cardPlacement.Track(expansion)
+                val deg by animateFloatAsState(if (isCardExpanded) 180f else 0f, tween(CardMotionMillis))
                 Card(
                     elevation = CardDefaults.cardElevation(4.dp),
                     modifier = Modifier
-                        .animateItem()
+                        .animateItem(placementSpec = cardPlacement.spec)
                         .widthIn(max = 800.dp)
                         .fillMaxWidth()
                         .defaultMinSize(minHeight = 120.dp)
@@ -156,7 +156,10 @@ fun HistoryScreen() {
                                     .padding(bottom = 8.dp)
                             )
                             IconButton(
-                                onClick = { isCardExpanded = !isCardExpanded },
+                                onClick = {
+                                    isCardExpanded = !isCardExpanded
+                                    expansion.targetState = isCardExpanded
+                                },
                                 shape = RoundedCornerShape(12.dp)
                             ) {
                                 Icon(
@@ -168,9 +171,9 @@ fun HistoryScreen() {
                             }
                         }
                         AnimatedVisibility(
-                            visible = isCardExpanded,
-                            enter = expandVertically(expandFrom = Alignment.Top) + fadeIn(),
-                            exit = shrinkVertically(shrinkTowards = Alignment.Top) + fadeOut()
+                            visibleState = expansion,
+                            enter = cardExpand,
+                            exit = cardCollapse
                         ) {
                             Column {
                                 plan.first.lines().forEachIndexed { index, str ->
@@ -220,7 +223,7 @@ fun HistoryScreen() {
                 Text(
                     text = stringResource(R.string.history_empty_message),
                     color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
-                    modifier = Modifier.animateItem().padding(start = 16.dp)
+                    modifier = Modifier.animateItem(placementSpec = cardPlacement.spec).padding(start = 16.dp)
                 )
             }
         }

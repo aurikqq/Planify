@@ -7,11 +7,10 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.MutableTransitionState
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -79,13 +78,16 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.aurikqq.planify.PREFERENCES_NAME
 import com.aurikqq.planify.R
-import com.aurikqq.planify.snowfall
 import com.aurikqq.planify.Repository
 import com.aurikqq.planify.components.AnimatedNoteActionButton
 import com.aurikqq.planify.components.AnimatedButton
 import com.aurikqq.planify.components.AnimatedElevatedButton
 import com.aurikqq.planify.components.AnimatedTonalButton
 import com.aurikqq.planify.components.PlansUnit
+import com.aurikqq.planify.components.CardMotionMillis
+import com.aurikqq.planify.components.CardPlacement
+import com.aurikqq.planify.components.cardCollapse
+import com.aurikqq.planify.components.cardExpand
 import com.aurikqq.planify.ui.theme.PlanifyTheme
 import com.aurikqq.planify.viewmodels.Note
 import com.aurikqq.planify.viewmodels.NotesScreenViewModel
@@ -143,6 +145,7 @@ fun NotesScreen(modifier: Modifier = Modifier) {
         )
     }
 
+    val cardPlacement = remember { CardPlacement() }
     val height by animateDpAsState(if (uiState.notes.isNotEmpty()) 24.dp else 48.dp, tween())
     LazyColumn(
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -154,8 +157,6 @@ fun NotesScreen(modifier: Modifier = Modifier) {
         modifier = modifier
             .fillMaxSize()
             .imePadding()
-            .animateContentSize()
-            .snowfall()
     ) {
         if (uiState.notes.isNotEmpty()) {
             if (!uiState.isNotesButtonAtEnd) {
@@ -165,7 +166,8 @@ fun NotesScreen(modifier: Modifier = Modifier) {
 
             items(uiState.notes, key = { it.id }) { note ->
                 NoteCard(note, viewModel, uiState,
-                    keyboardController, focusRequester, Modifier.animateItem(), onDelete = { pendingDelete = note })
+                    keyboardController, focusRequester, Modifier.animateItem(placementSpec = cardPlacement.spec),
+                    cardPlacement, onDelete = { pendingDelete = note })
             }
 
             if (uiState.isNotesButtonAtEnd) {
@@ -173,7 +175,7 @@ fun NotesScreen(modifier: Modifier = Modifier) {
             }
         } else {
             item("empty") {
-                Column(Modifier.animateItem().fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+                Column(Modifier.animateItem(placementSpec = cardPlacement.spec).fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
                 Icon(
                     Icons.AutoMirrored.Filled.HelpOutline,
                     null,
@@ -267,9 +269,10 @@ private fun androidx.compose.foundation.lazy.LazyListScope.addNoteSection(
 }
 
 @Composable
-fun NoteCard(
+private fun NoteCard(
     note: Note, viewModel: NotesScreenViewModel, uiState: NotesScreenUiState,
     keyboardController: SoftwareKeyboardController?, focusRequester: FocusRequester, modifier: Modifier,
+    cardPlacement: CardPlacement,
     onDelete: () -> Unit
 ) {
     Box(modifier) {
@@ -283,9 +286,11 @@ fun NoteCard(
         ) {
             var isEditing by remember { mutableStateOf(false) }
             var isExpanded by rememberSaveable(note.id) { mutableStateOf(note.isExpanded) }
-            val deg by animateFloatAsState(if (isExpanded) 180f else 0f)
+            val expansion = remember { MutableTransitionState(isExpanded) }
+            if (!isEditing) cardPlacement.Track(expansion)
+            val deg by animateFloatAsState(if (isExpanded) 180f else 0f, tween(CardMotionMillis))
 
-            Column(modifier = Modifier.padding(16.dp).animateContentSize()) {
+            Column(modifier = Modifier.padding(16.dp)) {
                 if (!isEditing) {
                     Row(
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -302,23 +307,22 @@ fun NoteCard(
                         )
                         IconButton(
                             onClick = {
-                                val updatedNote = note.copy(isExpanded = !note.isExpanded)
-                                viewModel.setNote(updatedNote)
                                 isExpanded = !isExpanded
+                                expansion.targetState = isExpanded
+                                viewModel.setNote(note.copy(isExpanded = isExpanded))
                             },
                             shape = RoundedCornerShape(12.dp)
                         ) {
                             Icon(
                                 Icons.Default.KeyboardArrowDown, stringResource(if (isExpanded) R.string.a11y_collapse else R.string.a11y_expand),
-                                modifier = modifier
-                                    .rotate(deg)
+                                modifier = Modifier.rotate(deg)
                             )
                         }
                     }
                     AnimatedVisibility(
-                        visible = isExpanded,
-                        enter = expandVertically(expandFrom = Alignment.Top) + fadeIn(),
-                        exit = shrinkVertically(shrinkTowards = Alignment.Top) + fadeOut()
+                        visibleState = expansion,
+                        enter = cardExpand,
+                        exit = cardCollapse
                     ) {
                         Column {
                             note.text.lines().forEachIndexed { index, str ->
@@ -455,7 +459,7 @@ fun EmptyNoteCard(uiState: NotesScreenUiState, viewModel: NotesScreenViewModel, 
             .widthIn(max = 800.dp)
             .fillMaxWidth()
             .defaultMinSize(minHeight = 120.dp)
-            .animateContentSize()
+            .animateContentSize(tween(CardMotionMillis))
             .padding(8.dp)
     ) {
         Column(

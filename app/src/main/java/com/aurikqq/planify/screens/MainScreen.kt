@@ -64,10 +64,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLocale
@@ -84,6 +86,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import coil.compose.AsyncImage
 import com.aurikqq.planify.CHANGELOG
 import com.aurikqq.planify.LocalSeasonalEffects
+import com.aurikqq.planify.snowfall
 import com.aurikqq.planify.PlanifyApp
 import com.aurikqq.planify.PREFERENCES_NAME
 import com.aurikqq.planify.R
@@ -245,7 +248,7 @@ fun MainScreen(
                 isHistoryShown = !isHistoryShown
             }
 
-            Surface {
+            Surface(color = Color.Transparent) {
                 AnimatedContent(
                     targetState = isHistoryShown,
                     transitionSpec = {
@@ -274,6 +277,13 @@ fun DrawerContent(
     drawerState: DrawerState,
     scope: CoroutineScope
 ) {
+    LaunchedEffect(drawerState, viewModel) {
+        snapshotFlow { drawerState.currentValue to drawerState.targetValue }.collect { (_, target) ->
+            if (target == androidx.compose.material3.DrawerValue.Closed) {
+                viewModel.setIsDaysListEditing(false)
+            }
+        }
+    }
     var drawerWidth by remember { mutableIntStateOf(0) }
     val visible by remember(drawerState) {
         derivedStateOf {
@@ -285,6 +295,7 @@ fun DrawerContent(
     Column(modifier = Modifier
         .fillMaxHeight()
         .background(MaterialTheme.colorScheme.surface)
+        .then(if (visible) Modifier.snowfall() else Modifier)
         .onSizeChanged { drawerWidth = it.width }
         .systemBarsPadding()
         .width(272.dp)
@@ -303,7 +314,6 @@ fun DrawerContent(
                             if (!uiState.isDaysListEditing) {
                                 viewModel.selectDate(it)
                                 drawerState.close()
-                                viewModel.setIsDaysListEditing(false)
                             }
                         }
                     }

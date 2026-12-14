@@ -4,10 +4,11 @@ import androidx.annotation.StringRes
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedContentTransitionScope
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.expandVertically
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.updateTransition
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
@@ -18,6 +19,7 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -42,10 +44,12 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.VerticalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -70,11 +74,14 @@ import com.aurikqq.planify.KEY_TEMP_NOTE_TITLE
 import com.aurikqq.planify.KEY_TEMP_PLANS
 import com.aurikqq.planify.R
 import com.aurikqq.planify.ScreenTopBar
+import com.aurikqq.planify.snowfall
 import com.aurikqq.planify.SignInRecords
 import com.aurikqq.planify.SignOutRecords
 import com.aurikqq.planify.activityScheduleLabel
 import com.aurikqq.planify.components.AnimatedButton
 import com.aurikqq.planify.components.PlansUnit
+import com.aurikqq.planify.components.cardCollapse
+import com.aurikqq.planify.components.cardExpand
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import java.util.Locale
@@ -87,25 +94,47 @@ internal fun SignInRecordsDialog(
     onDismiss: () -> Unit,
     onConfirm: (SignInRecords) -> Unit
 ) {
-    var choice by rememberSaveable { mutableStateOf(SignInRecords.MERGE_ACCOUNT_FIRST) }
+    var merge by rememberSaveable { mutableStateOf(true) }
+    var preferAccount by rememberSaveable { mutableStateOf(true) }
     if (!visible) return
     RecordsChoiceDialog(
         title = R.string.account_sign_in_choice_title,
         description = R.string.account_sign_in_choice_description,
         confirmLabel = R.string.button_continue,
-        selected = choice,
-        options = listOf(
-            SignInRecords.MERGE_ACCOUNT_FIRST to R.string.account_merge_account_first,
-            SignInRecords.MERGE_GUEST_FIRST to R.string.account_merge_guest_first,
-            SignInRecords.ACCOUNT_ONLY to R.string.account_use_only_account,
-            SignInRecords.GUEST_ONLY to R.string.account_replace_with_guest
-        ),
+        selected = merge,
+        options = listOf(true to R.string.account_merge, false to R.string.account_replace),
         busy = busy,
-        onSelect = { choice = it },
-        onConfirm = { onConfirm(choice) },
+        onSelect = { merge = it },
+        onConfirm = {
+            val choice = if (merge) {
+                if (preferAccount) SignInRecords.MERGE_ACCOUNT_FIRST else SignInRecords.MERGE_GUEST_FIRST
+            } else {
+                if (preferAccount) SignInRecords.ACCOUNT_ONLY else SignInRecords.GUEST_ONLY
+            }
+            onConfirm(choice)
+        },
         onDismiss = onDismiss,
         onCompare = onCompare
-    )
+    ) {
+        Text(stringResource(R.string.account_priority), modifier = Modifier.padding(top = 8.dp))
+        FlowRow(
+            modifier = Modifier.selectableGroup(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            FilterChip(
+                selected = !preferAccount,
+                onClick = { preferAccount = false },
+                label = { Text(stringResource(R.string.account_old)) },
+                enabled = !busy
+            )
+            FilterChip(
+                selected = preferAccount,
+                onClick = { preferAccount = true },
+                label = { Text(stringResource(R.string.account_new_data)) },
+                enabled = !busy
+            )
+        }
+    }
 }
 
 @Composable
@@ -143,31 +172,35 @@ private fun <T> RecordsChoiceDialog(
     onSelect: (T) -> Unit,
     onConfirm: () -> Unit,
     onDismiss: () -> Unit,
-    onCompare: (() -> Unit)? = null
+    onCompare: (() -> Unit)? = null,
+    extraOptions: @Composable () -> Unit = {}
 ) {
     AlertDialog(
         onDismissRequest = { if (!busy) onDismiss() },
         title = { Text(stringResource(title)) },
         text = {
-            Column(Modifier.verticalScroll(rememberScrollState()).selectableGroup()) {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
                 Text(stringResource(description), modifier = Modifier.padding(bottom = 8.dp))
                 if (onCompare != null) {
                     TextButton(onClick = onCompare, enabled = !busy) {
                         Text(stringResource(R.string.account_compare))
                     }
                 }
-                options.forEach { (value, label) ->
-                    Row(
-                        Modifier.fillMaxWidth()
-                            .selectable(selected = selected == value, enabled = !busy, role = Role.RadioButton) { onSelect(value) }
-                            .padding(vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        RadioButton(selected = selected == value, onClick = null, enabled = !busy)
-                        Text(stringResource(label))
+                Column(Modifier.selectableGroup()) {
+                    options.forEach { (value, label) ->
+                        Row(
+                            Modifier.fillMaxWidth()
+                                .selectable(selected = selected == value, enabled = !busy, role = Role.RadioButton) { onSelect(value) }
+                                .padding(vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            RadioButton(selected = selected == value, onClick = null, enabled = !busy)
+                            Text(stringResource(label))
+                        }
                     }
                 }
+                extraOptions()
             }
         },
         confirmButton = {
@@ -223,11 +256,14 @@ internal fun AccountComparisonContent(guest: AccountRecords, account: AccountRec
     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
         AnimatedContent(
             targetState = showAccount,
-            modifier = Modifier.safeDrawingPadding(),
+            modifier = Modifier.fillMaxSize().snowfall().safeDrawingPadding(),
             transitionSpec = {
                 val direction = if (targetState) AnimatedContentTransitionScope.SlideDirection.Left
                 else AnimatedContentTransitionScope.SlideDirection.Right
-                slideIntoContainer(direction) togetherWith slideOutOfContainer(direction)
+                val slideSpec = tween<androidx.compose.ui.unit.IntOffset>(
+                    durationMillis = 420, easing = CubicBezierEasing(0.25f, 0.8f, 0.35f, 1.16f)
+                )
+                slideIntoContainer(direction, slideSpec) togetherWith slideOutOfContainer(direction, slideSpec)
             },
             label = "AccountComparisonPage"
         ) { accountPage ->
@@ -250,23 +286,25 @@ internal fun AccountComparisonContent(guest: AccountRecords, account: AccountRec
                             showAccount = true
                         }
                     }
+                    ComparisonExitButton(
+                        visible = !listState.isScrollInProgress || !listState.lastScrolledForward,
+                        enabled = accountPage == showAccount,
+                        modifier = Modifier.align(Alignment.BottomCenter),
+                        onExit = onExit
+                    )
                 }
-                ComparisonExitButton(
-                    visible = !listState.isScrollInProgress || !listState.lastScrolledForward,
-                    enabled = accountPage == showAccount,
-                    onExit = onExit
-                )
             }
         }
     }
 }
 
 @Composable
-private fun ComparisonExitButton(visible: Boolean, enabled: Boolean, onExit: () -> Unit) {
+private fun ComparisonExitButton(visible: Boolean, enabled: Boolean, modifier: Modifier, onExit: () -> Unit) {
     AnimatedVisibility(
         visible = visible,
-        enter = slideInVertically { it } + expandVertically(expandFrom = Alignment.Bottom) + fadeIn(),
-        exit = slideOutVertically { it } + shrinkVertically(shrinkTowards = Alignment.Bottom) + fadeOut()
+        modifier = modifier,
+        enter = slideInVertically { it } + fadeIn(),
+        exit = slideOutVertically { it } + fadeOut()
     ) {
         Box(Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 12.dp), contentAlignment = Alignment.Center) {
             AnimatedButton(onClick = onExit, enabled = enabled) {
@@ -278,17 +316,16 @@ private fun ComparisonExitButton(visible: Boolean, enabled: Boolean, onExit: () 
 
 @Composable
 private fun ComparisonArrow(back: Boolean, width: androidx.compose.ui.unit.Dp, enabled: Boolean, onClick: () -> Unit) {
-    Surface(Modifier.width(width).fillMaxHeight(), color = MaterialTheme.colorScheme.surfaceContainer) {
-        Box(
-            Modifier.fillMaxSize().clickable(enabled = enabled, role = Role.Button, onClick = onClick),
-            contentAlignment = Alignment.Center
-        ) {
-            Icon(
-                if (back) Icons.Default.ChevronLeft else Icons.Default.ChevronRight,
-                stringResource(if (back) R.string.account_old else R.string.account_new),
-                tint = MaterialTheme.colorScheme.primary
-            )
-        }
+    Box(
+        Modifier.width(width).fillMaxHeight().clickable(enabled = enabled, role = Role.Button, onClick = onClick),
+        contentAlignment = Alignment.Center
+    ) {
+        VerticalDivider(Modifier.align(if (back) Alignment.CenterEnd else Alignment.CenterStart))
+        Icon(
+            if (back) Icons.Default.ChevronLeft else Icons.Default.ChevronRight,
+            stringResource(if (back) R.string.account_old else R.string.account_new),
+            tint = MaterialTheme.colorScheme.primary
+        )
     }
 }
 
@@ -338,18 +375,18 @@ private fun RecordsList(
                     }.getOrDefault(activity.startDate)) else "", checklist = false)
         })
     )
+    val sectionAnimations = sections.map { updateTransition(expanded and it.key != 0, label = "RecordSection") }
     LazyColumn(
         modifier = modifier.fillMaxHeight(),
         state = state,
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 16.dp)
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 72.dp)
     ) {
-        sections.forEach { section ->
-            val open = expanded and section.key != 0
+        sections.zip(sectionAnimations).forEach { (section, animation) ->
+            val open = animation.targetState
             item("section-${section.key}") {
                 Row(
                     Modifier.fillMaxWidth().semantics { heading() }
-                        .clickable(role = Role.Button) { onToggle(section.key) }.padding(vertical = 12.dp),
+                        .clickable(role = Role.Button) { onToggle(section.key) }.padding(vertical = 16.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -363,20 +400,37 @@ private fun RecordsList(
                     )
                 }
             }
-            if (open && section.rows.isEmpty()) item("empty-${section.key}") {
-                Text(stringResource(R.string.account_no_entries), color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (!animation.currentState && !animation.targetState) return@forEach
+            if (section.rows.isEmpty()) item("empty-${section.key}") {
+                animation.AnimatedVisibility(
+                    visible = { it },
+                    enter = cardExpand,
+                    exit = cardCollapse
+                ) {
+                    Text(
+                        stringResource(R.string.account_no_entries),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(bottom = 8.dp)
+                    )
+                }
             }
-            if (open) items(section.rows, key = { "${section.key}-${it.id}" }) { record ->
-                Card(Modifier.fillMaxWidth(), elevation = CardDefaults.cardElevation(4.dp)) {
-                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(record.title, style = MaterialTheme.typography.titleMedium)
-                        if (!record.checklist) Text(record.text)
-                        else record.text.lines().forEach { line ->
-                            val text = line.trimStart()
-                            if (records.prefix.isNotEmpty() && text.startsWith(records.prefix)) {
-                                val checklistText = text.removePrefix(records.prefix)
-                                PlansUnit(checklistText.startsWith("*"), checklistText.removePrefix("*").trim(), {}, enabled = false)
-                            } else if (line.isNotEmpty()) Text(line)
+            items(section.rows, key = { "${section.key}-${it.id}" }) { record ->
+                animation.AnimatedVisibility(
+                    visible = { it },
+                    enter = cardExpand,
+                    exit = cardCollapse
+                ) {
+                    Card(Modifier.fillMaxWidth().padding(bottom = 8.dp), elevation = CardDefaults.cardElevation(4.dp)) {
+                        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(record.title, style = MaterialTheme.typography.titleMedium)
+                            if (!record.checklist) Text(record.text)
+                            else record.text.lines().forEach { line ->
+                                val text = line.trimStart()
+                                if (records.prefix.isNotEmpty() && text.startsWith(records.prefix)) {
+                                    val checklistText = text.removePrefix(records.prefix)
+                                    PlansUnit(checklistText.startsWith("*"), checklistText.removePrefix("*").trim(), {}, enabled = false)
+                                } else if (line.isNotEmpty()) Text(line)
+                            }
                         }
                     }
                 }

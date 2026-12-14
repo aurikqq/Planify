@@ -168,12 +168,12 @@
     <string name="sync_conflict_keep_local">Оставить эту версию</string>
     <string name="sync_conflict_use_cloud">Взять из облака</string>
     <string name="account_sign_in_choice_title">Данные после входа</string>
-    <string name="account_sign_in_choice_description">Сравни оба набора перед выбором. При слиянии приоритет определяет, какую версию выбрать, если одна и та же запись отличается.</string>
+    <string name="account_sign_in_choice_description">Сравни оба набора перед выбором. При слиянии приоритет определяет, какую версию записи сохранить, если она есть в обоих наборах. При замене используется только выбранный набор.</string>
     <string name="account_compare">Сравнить данные</string>
-    <string name="account_merge_account_first">Слить с приоритетом данных аккаунта</string>
-    <string name="account_merge_guest_first">Слить с приоритетом старых данных</string>
-    <string name="account_use_only_account">Использовать только данные аккаунта</string>
-    <string name="account_replace_with_guest">Перезаписать данные аккаунта старыми</string>
+    <string name="account_merge">Слить данные</string>
+    <string name="account_replace">Заменить данные</string>
+    <string name="account_priority">Приоритет</string>
+    <string name="account_new_data">Новые данные</string>
     <string name="account_sign_out_choice_description">Выбери, какие записи останутся на этом устройстве после выхода. Данные в аккаунте сохранятся.</string>
     <string name="account_logout_copy">Оставить данные аккаунта на устройстве</string>
     <string name="account_logout_restore">Вернуть данные, которые были до входа</string>

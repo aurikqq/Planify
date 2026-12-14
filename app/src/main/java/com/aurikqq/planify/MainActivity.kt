@@ -346,8 +346,12 @@ fun AppActivity(initialDarkTheme: Boolean = isSystemInDarkTheme()) {
                 modifier = Modifier
                     .fillMaxSize()
             ) {
-                Box(Modifier.fillMaxSize()) {
-                    Scaffold(modifier = Modifier.fillMaxSize()) { innerPadding ->
+                Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).snowfall()) {
+                    Scaffold(
+                        modifier = Modifier.fillMaxSize(),
+                        containerColor = Color.Transparent,
+                        contentColor = MaterialTheme.colorScheme.onBackground
+                    ) { innerPadding ->
                         Column(
                             modifier = Modifier
                                 .padding(
@@ -409,8 +413,12 @@ fun AppActivity(initialDarkTheme: Boolean = isSystemInDarkTheme()) {
             }
         }
         else {
-            Box(Modifier.fillMaxSize()) {
-                Scaffold(modifier = Modifier.fillMaxSize()) { innerPadding ->
+            Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).snowfall()) {
+                Scaffold(
+                    modifier = Modifier.fillMaxSize(),
+                    containerColor = Color.Transparent,
+                    contentColor = MaterialTheme.colorScheme.onBackground
+                ) { innerPadding ->
                     Row {
                         NavRail(navController) { navigationRequests.trySend(it) }
 

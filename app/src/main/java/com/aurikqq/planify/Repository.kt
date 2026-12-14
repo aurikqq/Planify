@@ -1024,11 +1024,13 @@ class Repository(private val preferences: SharedPreferences, private val context
 
     suspend fun removeSelectedDay(date: String, removePlans: Boolean, owner: String) = withContext(Dispatchers.IO) {
         synchronized(dataLock) {
-            if (owner != getEmail()) return@synchronized
+            if (owner != getEmail()) return@synchronized null
             val prefs = sharedPreferences
             val days = json.decodeFromString<List<Pair<String, String>>>(prefs.getString(KEY_DAILY_PLANS_LIST, "[]") ?: "[]")
             if (removePlans) removePlansForDate(date)
-            prefs.edit { putString(KEY_DAILY_PLANS_LIST, json.encodeToString(days.filterNot { it.second == date })) }
+            val remaining = days.filterNot { it.second == date }
+            prefs.edit { putString(KEY_DAILY_PLANS_LIST, json.encodeToString(remaining)) }
+            remaining
         }
     }
 

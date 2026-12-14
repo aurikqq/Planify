@@ -2,9 +2,9 @@ package com.aurikqq.planify
 
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.mutableDoubleStateOf
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
@@ -22,11 +22,11 @@ import androidx.compose.ui.unit.IntSize
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
+import java.time.LocalDate
+import java.time.Month
 import java.util.concurrent.ThreadLocalRandom
 import kotlin.math.PI
 import kotlin.math.cos
-import java.time.LocalDate
-import java.time.Month
 import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlin.time.Duration.Companion.nanoseconds
@@ -42,12 +42,13 @@ internal fun isHolidaySeason(date: LocalDate): Boolean =
 internal fun Modifier.snowfall() = composed {
     if (!LocalSeasonalEffects.current) return@composed this
     var snowflakesState by remember {
-        mutableStateOf(SnowflakesState(-1, IntSize(0, 0)))
+        mutableStateOf(SnowflakesState(IntSize.Zero))
     }
     val lifecycleOwner = LocalLifecycleOwner.current
 
     LaunchedEffect(lifecycleOwner) {
         lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            snowflakesState.tickNanos = -1
             while (true) {
                 withFrameNanos { newTick ->
                     if (snowflakesState.tickNanos < 0) {
@@ -69,7 +70,10 @@ internal fun Modifier.snowfall() = composed {
         }
     }
 
-    onSizeChanged { newSize -> snowflakesState = snowflakesState.resize(newSize) }
+    onSizeChanged { viewport ->
+        val simulation = snowfallSimulationSize(snowflakesState.canvasSize, viewport)
+        if (simulation != snowflakesState.canvasSize) snowflakesState = SnowflakesState(simulation)
+    }
         .clipToBounds()
         .drawWithContent {
             snowflakesState.draw(drawContext.canvas)
@@ -96,18 +100,20 @@ private const val angleSeed = 25.0f
 private val angleSeedRange = -angleSeed..angleSeed
 private const val angleRange = 0.1f
 private const val angleDivisor = 10000.0f
-internal data class SnowflakesState(
-    var tickNanos: Long,
-    val snowflakes: List<Snowflake>,
-) {
+// Keep simulating behind an occluded viewport when the keyboard reduces its height.
+internal fun snowfallSimulationSize(previous: IntSize, viewport: IntSize): IntSize = when {
+    viewport.width <= 0 || viewport.height <= 0 -> previous
+    previous.width != viewport.width -> viewport
+    else -> IntSize(viewport.width, maxOf(previous.height, viewport.height))
+}
 
-    constructor(tick: Long, canvasSize: IntSize) : this(tick, createSnowflakes(canvasSize))
+internal class SnowflakesState(val canvasSize: IntSize) {
+    var tickNanos = -1L
+    val snowflakes = createSnowflakes(canvasSize)
 
     fun draw(canvas: Canvas) {
         snowflakes.forEach { it.draw(canvas) }
     }
-
-    fun resize(newSize: IntSize) = copy(snowflakes = createSnowflakes(newSize))
 
     companion object {
 

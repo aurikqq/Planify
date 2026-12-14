@@ -13,8 +13,6 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.expandVertically
-import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Animatable
@@ -111,11 +109,13 @@ import com.aurikqq.planify.ActivityPlanInput
 import com.aurikqq.planify.AlarmScheduler
 import com.aurikqq.planify.LocalSeasonalEffects
 import com.aurikqq.planify.R
-import com.aurikqq.planify.snowfall
 import com.aurikqq.planify.components.AnimatedNoteActionButton
 import com.aurikqq.planify.components.AnimatedButton
 import com.aurikqq.planify.components.AnimatedElevatedButton
 import com.aurikqq.planify.components.PlansUnit
+import com.aurikqq.planify.components.CardMotionMillis
+import com.aurikqq.planify.components.cardCollapse
+import com.aurikqq.planify.components.cardExpand
 import com.aurikqq.planify.createNotificationChannel
 import com.aurikqq.planify.isTablet
 import com.aurikqq.planify.viewmodels.PlansScreenViewModel
@@ -164,8 +164,9 @@ fun DaysListItem(
 ) {
     val removeSpace = 64.dp
     val duration = 220
+    val edgePadding = if (isSelected) 8.dp else 0.dp
     val endPadding by animateDpAsState(
-        targetValue = if (isDaysListEditing) removeSpace else 0.dp,
+        targetValue = edgePadding + if (isDaysListEditing) removeSpace else 0.dp,
         animationSpec = tween(duration),
         label = "SelectedDayInset"
     )
@@ -176,7 +177,6 @@ fun DaysListItem(
             .height(64.dp)
             .fillMaxWidth()
             .clipToBounds()
-            .background(MaterialTheme.colorScheme.background)
             .clickable(onClick = onClick)
     ) {
         Row(
@@ -273,20 +273,10 @@ fun DaysList(
 
                 for ((day, date) in dateLabels) {
                     val selected = day.second == uiState.selectedPickerDate
-                    DaysListItem(uiState, date, selected, uiState.isDaysListEditing,
-                        {
-                            if (uiState.days.size != 1) {
-                                if (uiState.selectedPickerDate == day.second) {
-                                    onDateSelected(uiState.days.getOrNull(uiState.days.indexOf(day) - 1)?.second ?: uiState.currentDate)
-                                }
-                            }
-                            else {
-                                onDateSelected(uiState.currentDate)
-                                viewModel.setIsDaysListEditing(false)
-                            }
-                            viewModel.removeDay(day)
-                        },
-                        { onDateSelected(day.second) }
+                    DaysListItem(
+                        uiState, date, selected, uiState.isDaysListEditing,
+                        onRemove = { viewModel.removeDay(day) },
+                        onClick = { onDateSelected(day.second) }
                     )
                 }
             }
@@ -431,13 +421,12 @@ private fun DailyPlansContent(
         modifier = Modifier
             .fillMaxSize()
             .imePadding()
-            .snowfall()
     ) {
         item("plans") {
             AnimatedVisibility(
                 visible = uiState.havePlans && uiState.plansForSelectedDate.isNotBlank() && !uiState.isPlanEditing,
-                enter = expandVertically() + fadeIn(),
-                exit = shrinkVertically() + fadeOut()
+                enter = cardExpand,
+                exit = cardCollapse
             ) {
                 Column {
                     Card(
@@ -464,7 +453,7 @@ private fun DailyPlansContent(
     //                            onPlansRendered(rect)
     //                        }
                     ) {
-                        Column(modifier = Modifier.padding(16.dp).animateContentSize()) {
+                        Column(modifier = Modifier.padding(16.dp).animateContentSize(tween(CardMotionMillis))) {
                             Text(
                                 text = stringResource(R.string.plans_card_title),
                                 fontSize = 18.sp,
@@ -519,7 +508,7 @@ private fun DailyPlansContent(
                 }
                 Card(
                     elevation = CardDefaults.cardElevation(4.dp),
-                    modifier = Modifier.widthIn(max = 800.dp).fillMaxWidth().padding(8.dp).animateContentSize()
+                    modifier = Modifier.widthIn(max = 800.dp).fillMaxWidth().padding(8.dp).animateContentSize(tween(CardMotionMillis))
                 ) {
                     ActivityPlanInput(planInput, onInputChange, stringResource(inputLabel),
                         uiState.activities, uiState.plansPrefix,

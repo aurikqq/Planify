@@ -65,10 +65,16 @@ fun ActivityPlanInput(
     var cursorCenter by remember { mutableFloatStateOf(0f) }
     var fieldHeight by remember { mutableIntStateOf(0) }
     val density = androidx.compose.ui.platform.LocalDensity.current
+    val buttonSize = 34.dp
+    val buttonSpacing = 4.dp
+    val buttonInset = 10.dp
+    val buttonStep = buttonSize + buttonSpacing
+    val halfButton = buttonSize / 2
+    val centerInset = halfButton + 4.dp + if (multiple) buttonStep else 0.dp
     val buttonY by animateDpAsState(with(density) {
         (textTop - fieldTop + cursorCenter).toDp().coerceIn(
-            if (multiple) 52.dp else 20.dp,
-            (fieldHeight.toDp() - if (multiple) 52.dp else 20.dp).coerceAtLeast(if (multiple) 52.dp else 20.dp)
+            centerInset,
+            (fieldHeight.toDp() - centerInset).coerceAtLeast(centerInset)
         )
     }, label = "activityCompletionPosition")
     val ghostColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f)
@@ -116,7 +122,7 @@ fun ActivityPlanInput(
                     visualTransformation = transformation,
                     interactionSource = interaction,
                     label = { Text(label) },
-                    trailingIcon = { Spacer(Modifier.width(44.dp)) }
+                    trailingIcon = { Spacer(Modifier.width(buttonSize + buttonInset + 6.dp)) }
                 )
             }
         )
@@ -125,28 +131,28 @@ fun ActivityPlanInput(
             containerColor = containerColor,
             contentColor = contentColor
         )
-        AnimatedVisibility(visible, Modifier.align(Alignment.TopEnd).offset(y = buttonY - 17.dp).padding(end = 5.dp),
+        AnimatedVisibility(visible, Modifier.align(Alignment.TopEnd).offset(y = buttonY - halfButton).padding(end = buttonInset),
             enter = fadeIn() + scaleIn(), exit = fadeOut() + scaleOut()) {
             FilledIconButton(onClick = {
                 if (completion.isNotEmpty()) {
                     val text = value.text.substring(0, cursor) + completion + value.text.substring(cursor)
                     onValueChange(TextFieldValue(text, TextRange(cursor + completion.length)))
                 }
-            }, modifier = Modifier.size(34.dp), colors = colors) {
+            }, modifier = Modifier.size(buttonSize), colors = colors) {
                 Icon(Icons.AutoMirrored.Filled.KeyboardReturn, stringResource(R.string.activity_accept))
             }
         }
-        AnimatedVisibility(multiple, Modifier.align(Alignment.TopEnd).offset(y = buttonY - 51.dp).padding(end = 5.dp),
+        AnimatedVisibility(multiple, Modifier.align(Alignment.TopEnd).offset(y = buttonY - halfButton - buttonStep).padding(end = buttonInset),
             enter = fadeIn() + scaleIn(), exit = fadeOut() + scaleOut()) {
             FilledIconButton(onClick = { if (suggestions.isNotEmpty()) selected = (selected + suggestions.size - 1) % suggestions.size },
-                modifier = Modifier.size(34.dp), colors = colors) {
+                modifier = Modifier.size(buttonSize), colors = colors) {
                 Icon(Icons.Default.KeyboardArrowUp, stringResource(R.string.activity_previous))
             }
         }
-        AnimatedVisibility(multiple, Modifier.align(Alignment.TopEnd).offset(y = buttonY + 17.dp).padding(end = 5.dp),
+        AnimatedVisibility(multiple, Modifier.align(Alignment.TopEnd).offset(y = buttonY - halfButton + buttonStep).padding(end = buttonInset),
             enter = fadeIn() + scaleIn(), exit = fadeOut() + scaleOut()) {
             FilledIconButton(onClick = { if (suggestions.isNotEmpty()) selected = (selected + 1) % suggestions.size },
-                modifier = Modifier.size(34.dp), colors = colors) {
+                modifier = Modifier.size(buttonSize), colors = colors) {
                 Icon(Icons.Default.KeyboardArrowDown, stringResource(R.string.activity_next))
             }
         }

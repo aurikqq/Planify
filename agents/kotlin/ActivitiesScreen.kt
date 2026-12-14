@@ -2,6 +2,7 @@ package com.aurikqq.planify
 
 import android.content.Context
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -18,6 +19,7 @@ import androidx.compose.ui.unit.sp
 import com.aurikqq.planify.components.AnimatedElevatedButton
 import com.aurikqq.planify.components.AnimatedTonalButton
 import com.aurikqq.planify.components.AnimatedButton
+import com.aurikqq.planify.components.CardMotionMillis
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -102,10 +104,10 @@ fun ActivitiesScreen(addAtEnd: Boolean) {
                     color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
                     modifier = Modifier.padding(8.dp))
             }
-            if (!addAtEnd) item("add") { Box(Modifier.animateItem().padding(vertical = 12.dp)) { addActivity() } }
+            if (!addAtEnd) item("add") { Box(Modifier.animateItem(placementSpec = tween(CardMotionMillis)).padding(vertical = 12.dp)) { addActivity() } }
             items(activities, key = { it.id }) { activity ->
-                Card(Modifier.animateItem().fillMaxWidth().padding(vertical = 8.dp)) {
-                    Column(Modifier.padding(16.dp).animateContentSize()) {
+                Card(Modifier.animateItem(placementSpec = tween(CardMotionMillis)).fillMaxWidth().padding(vertical = 8.dp)) {
+                    Column(Modifier.padding(16.dp).animateContentSize(tween(CardMotionMillis))) {
                         Text(activity.title, fontSize = 20.sp, fontWeight = FontWeight.Medium)
                         Spacer(Modifier.height(8.dp))
                         Text(activityScheduleLabel(activity), style = MaterialTheme.typography.bodyLarge)
@@ -128,7 +130,7 @@ fun ActivitiesScreen(addAtEnd: Boolean) {
                     }
                 }
             }
-            if (addAtEnd) item("add") { Box(Modifier.animateItem().padding(vertical = 12.dp)) { addActivity() } }
+            if (addAtEnd) item("add") { Box(Modifier.animateItem(placementSpec = tween(CardMotionMillis)).padding(vertical = 12.dp)) { addActivity() } }
         }
     }
     fun updateActivity(old: ActivityDefinition, updated: ActivityDefinition, updateSchedule: Boolean) {
@@ -207,7 +209,7 @@ private fun ActivityEditor(activity: ActivityDefinition?, onDismiss: () -> Unit,
             Column(Modifier.fillMaxWidth().heightIn(max = 520.dp).verticalScroll(rememberScrollState())) {
                 OutlinedTextField(draft.title, { draft = draft.copy(title = it.replace('\n', ' ')) },
                     label = { Text(stringResource(R.string.activity_title)) }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                Spacer(Modifier.height(8.dp))
+                Spacer(Modifier.height(12.dp))
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
                     weekdayNames.forEachIndexed { index, name ->
                         val day = index + 1
@@ -223,21 +225,21 @@ private fun ActivityEditor(activity: ActivityDefinition?, onDismiss: () -> Unit,
                         })
                     }
                 }
-                Spacer(Modifier.height(12.dp))
+                Spacer(Modifier.height(4.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     FilterChip(draft.workdays, { draft = draft.copy(workdays = !draft.workdays) },
                         label = { Text(stringResource(R.string.activity_workdays), Modifier.fillMaxWidth(), textAlign = TextAlign.Center) }, modifier = Modifier.weight(1f))
                     FilterChip(draft.weekends, { draft = draft.copy(weekends = !draft.weekends) },
                         label = { Text(stringResource(R.string.activity_weekends), Modifier.fillMaxWidth(), textAlign = TextAlign.Center) }, modifier = Modifier.weight(1f))
                 }
-                Spacer(Modifier.height(12.dp))
+                Spacer(Modifier.height(4.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     FilterChip(draft.evenDays, { draft = draft.copy(evenDays = !draft.evenDays) },
                         label = { Text(stringResource(R.string.activity_even), Modifier.fillMaxWidth(), textAlign = TextAlign.Center) }, modifier = Modifier.weight(1f))
                     FilterChip(draft.oddDays, { draft = draft.copy(oddDays = !draft.oddDays) },
                         label = { Text(stringResource(R.string.activity_odd), Modifier.fillMaxWidth(), textAlign = TextAlign.Center) }, modifier = Modifier.weight(1f))
                 }
-                Spacer(Modifier.height(12.dp))
+                Spacer(Modifier.height(4.dp))
                 FilterChip(draft.monthDays.isNotEmpty(), { chooseMonthDays = true },
                     label = { Text(stringResource(R.string.activity_month_days), Modifier.fillMaxWidth(), textAlign = TextAlign.Center) }, modifier = Modifier.fillMaxWidth())
                 if (draft.monthDays.isNotEmpty()) {
