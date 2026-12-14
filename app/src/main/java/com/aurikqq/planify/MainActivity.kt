@@ -12,7 +12,9 @@ import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.compose.animation.AnimatedContentTransitionScope
+import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
+import androidx.core.view.WindowCompat
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -43,6 +45,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Checklist
 import androidx.compose.material.icons.filled.EditNote
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Timeline
 import androidx.compose.material.icons.filled.Work
 import androidx.compose.material3.BottomAppBar
 import androidx.compose.material3.BottomAppBarDefaults
@@ -86,8 +89,13 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.glance.appwidget.GlanceAppWidgetManager
 import androidx.glance.appwidget.state.updateAppWidgetState
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.collectLatest
 import androidx.navigation.NavController
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
@@ -131,12 +139,31 @@ class MainActivity : ComponentActivity() {
 //            }
 //        }
 
+        val splash = installSplashScreen()
         super.onCreate(savedInstanceState)
+        val app = applicationContext as PlanifyApp
+        SessionLogRecorder.start(app)
         enableEdgeToEdge()
-
-        setContent {
-            AppActivity()
+        var ready = false
+        splash.setKeepOnScreenCondition { !ready }
+        lifecycleScope.launch {
+            val dark = kotlinx.coroutines.withContext(Dispatchers.IO) { app.repository.getIsInDarkTheme() }
+            val insetsController = WindowCompat.getInsetsController(window, window.decorView)
+            insetsController.isAppearanceLightStatusBars = !dark
+            insetsController.isAppearanceLightNavigationBars = !dark
+            setContent { AppActivity(dark) }
+            ready = true
         }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        SessionLogRecorder.setActive(true)
+    }
+
+    override fun onStop() {
+        SessionLogRecorder.setActive(false)
+        super.onStop()
     }
 
     //val intent = (applicationContext as Activity).intent
@@ -230,21 +257,59 @@ fun isKeyboardOpen() : Boolean {
 //}
 
 @Composable
-fun AppActivity() {
+fun AppActivity(initialDarkTheme: Boolean = isSystemInDarkTheme()) {
     val context = LocalContext.current
     val app = context.applicationContext as PlanifyApp
     val repository = app.repository
     val navController = rememberNavController()
+    val navigationRequests = remember { Channel<String>(Channel.CONFLATED) }
+    LaunchedEffect(navController, navigationRequests) {
+        for (route in navigationRequests) {
+            if (navController.currentDestination?.route != route) {
+                navController.navigateTopLevel(route)
+                navController.currentBackStackEntry?.lifecycle?.currentStateFlow?.first {
+                    it == Lifecycle.State.RESUMED || it == Lifecycle.State.DESTROYED
+                }
+            }
+        }
+    }
 
     val viewModel: PlansScreenViewModel = viewModel(
         factory = PlansScreenViewModelFactory(repository)
     )
     val settingsViewModel: SettingsScreenViewModel = viewModel(
-        factory = SettingsScreenViewModelFactory(repository)
+        factory = SettingsScreenViewModelFactory(repository, initialDarkTheme)
     )
 
     val uiState by viewModel.uiState.collectAsState()
     val settingsUiState by settingsViewModel.uiState.collectAsState()
+    val account by repository.accountChanged.collectAsState()
+    val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(uiState.loaded, account) {
+        if (!uiState.loaded) return@LaunchedEffect
+        androidx.compose.runtime.withFrameNanos { }
+        val scheduled = kotlinx.coroutines.withContext(Dispatchers.IO) { repository.getActivities().any { it.hasSchedule } }
+        if (scheduled) AlarmScheduler.scheduleAlarm(context) else AlarmScheduler.cancelActivityAlarm(context)
+        AlarmScheduler.restoreMissingReminders(context, repository)
+        viewModel.refreshActivities()
+    }
+    LaunchedEffect(uiState.loaded, account, lifecycle) {
+        if (!uiState.loaded || account.isBlank()) return@LaunchedEffect
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            repository.observeConnectivity().collectLatest { online ->
+                if (online) repository.synchronizeAccount(account)
+            }
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        while (true) {
+            val now = java.time.ZonedDateTime.now()
+            val nextDay = now.toLocalDate().plusDays(1).atStartOfDay(now.zone)
+            kotlinx.coroutines.delay(java.time.Duration.between(now, nextDay).toMillis().coerceIn(1000L, 60_000L))
+            viewModel.refreshCurrentDay()
+        }
+    }
     val tabletMode = isTablet(context)
 
     val drawerState = remember{ DrawerState(DrawerValue.Closed) }
@@ -254,6 +319,12 @@ fun AppActivity() {
     val currentRoute = navBackStackEntry.value?.destination?.route
     val gesturesEnabled = currentRoute == MAIN_SCREEN
 
+    LaunchedEffect(settingsUiState.isDarkThemeOn) {
+        val activity = context as? Activity ?: return@LaunchedEffect
+        val controller = WindowCompat.getInsetsController(activity.window, activity.window.decorView)
+        controller.isAppearanceLightStatusBars = !settingsUiState.isDarkThemeOn
+        controller.isAppearanceLightNavigationBars = !settingsUiState.isDarkThemeOn
+    }
     PlanifyTheme(darkTheme = settingsUiState.isDarkThemeOn) {
         if (!tabletMode) {
             ModalNavigationDrawer(
@@ -277,28 +348,14 @@ fun AppActivity() {
                             NavHost(
                                 navController = navController,
                                 startDestination = MAIN_SCREEN,
-                                enterTransition = { slideInHorizontally { it } + fadeIn() },
-                                exitTransition = { slideOutHorizontally { -it } + fadeOut() },
-                                popEnterTransition = { slideInHorizontally { -it } + fadeIn() },
-                                popExitTransition = { slideOutHorizontally { it } + fadeOut() },
+                                enterTransition = { slideInHorizontally(tween(300)) { if (bottomNavigationDirection(initialState.destination.route, targetState.destination.route) >= 0) it else -it } },
+                                exitTransition = { slideOutHorizontally(tween(300)) { if (bottomNavigationDirection(initialState.destination.route, targetState.destination.route) >= 0) -it else it } },
+                                popEnterTransition = { slideInHorizontally(tween(300)) { if (bottomNavigationDirection(initialState.destination.route, targetState.destination.route) >= 0) it else -it } },
+                                popExitTransition = { slideOutHorizontally(tween(300)) { if (bottomNavigationDirection(initialState.destination.route, targetState.destination.route) >= 0) -it else it } },
                                 modifier = Modifier
                                     .fillMaxSize()
                             ) {
-                                composable(
-                                    route = MAIN_SCREEN,
-                                    enterTransition = {
-                                        slideIntoContainer(
-                                            AnimatedContentTransitionScope.SlideDirection.Right,
-                                            tween(350)
-                                        )
-                                    },
-                                    exitTransition = {
-                                        slideOutOfContainer(
-                                            AnimatedContentTransitionScope.SlideDirection.Left,
-                                            tween(350)
-                                        )
-                                    }
-                                ) {
+                                composable(route = MAIN_SCREEN) {
                                     MainScreen(
                                         context,
                                         viewModel,
@@ -312,21 +369,13 @@ fun AppActivity() {
                                         //{ plansCardRect = it }
                                     )
                                 }
-                                composable(
-                                    route = SETTINGS_SCREEN,
-                                    enterTransition = {
-                                        slideIntoContainer(
-                                            AnimatedContentTransitionScope.SlideDirection.Left,
-                                            tween(350)
-                                        )
-                                    },
-                                    exitTransition = {
-                                        slideOutOfContainer(
-                                            AnimatedContentTransitionScope.SlideDirection.Right,
-                                            tween(350)
-                                        )
-                                    }
-                                ) {
+                                composable(route = ACTIVITIES_SCREEN) {
+                                    ActivitiesScreen(settingsUiState.isNotesButtonAtEnd, onChanged = { viewModel.refreshActivities() })
+                                }
+                                composable(route = SUMMARY_SCREEN) {
+                                    SummaryScreen(repository, viewModel)
+                                }
+                                composable(route = SETTINGS_SCREEN) {
                                     SettingsScreen(settingsViewModel)
                                 }
                             }
@@ -341,8 +390,8 @@ fun AppActivity() {
                             .background(Color.Transparent)
                             .align(Alignment.BottomCenter)
                     ) {
-                        UpdateLabel(viewModel)
-                        if (!tabletMode) BottomBar(navController)
+                        UpdateLabel()
+                        if (!tabletMode) BottomBar(navController) { navigationRequests.trySend(it) }
                     }
                 }
             }
@@ -351,7 +400,7 @@ fun AppActivity() {
             Box(Modifier.fillMaxSize()) {
                 Scaffold(modifier = Modifier.fillMaxSize()) { innerPadding ->
                     Row {
-                        NavRail(navController)
+                        NavRail(navController) { navigationRequests.trySend(it) }
 
                         Column(
                             modifier = Modifier
@@ -365,28 +414,14 @@ fun AppActivity() {
                             NavHost(
                                 navController = navController,
                                 startDestination = MAIN_SCREEN,
-                                enterTransition = { slideInVertically { it } + fadeIn() },
-                                exitTransition = { slideOutVertically { -it } + fadeOut() },
-                                popEnterTransition = { slideInVertically { -it } + fadeIn() },
-                                popExitTransition = { slideOutVertically { it } + fadeOut() },
+                                enterTransition = { slideInVertically(tween(300)) { if (bottomNavigationDirection(initialState.destination.route, targetState.destination.route) >= 0) it else -it } },
+                                exitTransition = { slideOutVertically(tween(300)) { if (bottomNavigationDirection(initialState.destination.route, targetState.destination.route) >= 0) -it else it } },
+                                popEnterTransition = { slideInVertically(tween(300)) { if (bottomNavigationDirection(initialState.destination.route, targetState.destination.route) >= 0) it else -it } },
+                                popExitTransition = { slideOutVertically(tween(300)) { if (bottomNavigationDirection(initialState.destination.route, targetState.destination.route) >= 0) -it else it } },
                                 modifier = Modifier
                                     .fillMaxSize()
                             ) {
-                                composable(
-                                    route = MAIN_SCREEN,
-                                    enterTransition = {
-                                        slideIntoContainer(
-                                            AnimatedContentTransitionScope.SlideDirection.Down,
-                                            tween(350)
-                                        )
-                                    },
-                                    exitTransition = {
-                                        slideOutOfContainer(
-                                            AnimatedContentTransitionScope.SlideDirection.Up,
-                                            tween(350)
-                                        )
-                                    }
-                                ) {
+                                composable(route = MAIN_SCREEN) {
                                     MainScreen(
                                         context,
                                         viewModel,
@@ -400,21 +435,13 @@ fun AppActivity() {
                                         //{ plansCardRect = it }
                                     )
                                 }
-                                composable(
-                                    route = SETTINGS_SCREEN,
-                                    enterTransition = {
-                                        slideIntoContainer(
-                                            AnimatedContentTransitionScope.SlideDirection.Up,
-                                            tween(350)
-                                        )
-                                    },
-                                    exitTransition = {
-                                        slideOutOfContainer(
-                                            AnimatedContentTransitionScope.SlideDirection.Down,
-                                            tween(350)
-                                        )
-                                    }
-                                ) {
+                                composable(route = ACTIVITIES_SCREEN) {
+                                    ActivitiesScreen(settingsUiState.isNotesButtonAtEnd, onChanged = { viewModel.refreshActivities() })
+                                }
+                                composable(route = SUMMARY_SCREEN) {
+                                    SummaryScreen(repository, viewModel)
+                                }
+                                composable(route = SETTINGS_SCREEN) {
                                     SettingsScreen(settingsViewModel)
                                 }
                             }
@@ -427,8 +454,8 @@ fun AppActivity() {
                         .background(Color.Transparent)
                         .align(Alignment.BottomCenter)
                 ) {
-                    UpdateLabel(viewModel)
-                    if (!tabletMode) BottomBar(navController)
+                    UpdateLabel()
+                    if (!tabletMode) BottomBar(navController) { navigationRequests.trySend(it) }
                 }
             }
         }
@@ -443,9 +470,17 @@ fun AppActivity() {
     }
 }
 
+private fun NavController.navigateTopLevel(route: String) {
+    navigate(route) {
+        popUpTo(graph.startDestinationId) { saveState = true }
+        launchSingleTop = true
+        restoreState = true
+    }
+}
+
 @SuppressLint("SuspiciousIndentation")
 @Composable
-fun BottomBar(navController: NavController) {
+fun BottomBar(navController: NavController, onNavigate: (String) -> Unit) {
     Box {
 //        Image(painterResource(
 //            R.drawable.christmas_tree),
@@ -467,9 +502,7 @@ fun BottomBar(navController: NavController) {
             NavigationBarItem(
                 selected = currentRoute == MAIN_SCREEN,
                 onClick = {
-                    if (currentRoute != MAIN_SCREEN) {
-                        navController.navigate(MAIN_SCREEN)
-                    }
+                    onNavigate(MAIN_SCREEN)
                 },
                 icon = {
                     Icon(
@@ -480,10 +513,9 @@ fun BottomBar(navController: NavController) {
                 label = { Text(stringResource(R.string.label_plans)) }
             )
             NavigationBarItem(
-                enabled = false,
-                selected = navController.currentDestination?.route == "",
+                selected = currentRoute == ACTIVITIES_SCREEN,
                 onClick = {
-                    //navController.navigate(PLANS_SCREEN)
+                    onNavigate(ACTIVITIES_SCREEN)
                 },
                 icon = {
                     Icon(
@@ -494,11 +526,17 @@ fun BottomBar(navController: NavController) {
                 label = { Text(stringResource(R.string.label_activities)) }
             )
             NavigationBarItem(
+                selected = currentRoute == SUMMARY_SCREEN,
+                onClick = {
+                    onNavigate(SUMMARY_SCREEN)
+                },
+                icon = { Icon(Icons.Default.Timeline, null) },
+                label = { Text(stringResource(R.string.summary_title)) }
+            )
+            NavigationBarItem(
                 selected = currentRoute == SETTINGS_SCREEN,
                 onClick = {
-                    if (currentRoute != SETTINGS_SCREEN) {
-                        navController.navigate(SETTINGS_SCREEN)
-                    }
+                    onNavigate(SETTINGS_SCREEN)
                 },
                 icon = {
                     Icon(
@@ -513,7 +551,7 @@ fun BottomBar(navController: NavController) {
 }
 
 @Composable
-fun NavRail(navController: NavController) {
+fun NavRail(navController: NavController, onNavigate: (String) -> Unit) {
     val navBackStackEntry = navController.currentBackStackEntryAsState()
     val currentRoute = navBackStackEntry.value?.destination?.route
 
@@ -525,9 +563,7 @@ fun NavRail(navController: NavController) {
             NavigationRailItem(
                 selected = currentRoute == MAIN_SCREEN,
                 onClick = {
-                    if (currentRoute != MAIN_SCREEN) {
-                        navController.navigate(MAIN_SCREEN)
-                    }
+                    onNavigate(MAIN_SCREEN)
                 },
                 icon = {
                     Icon(
@@ -540,9 +576,10 @@ fun NavRail(navController: NavController) {
             Spacer(modifier = Modifier.size(64.dp))
 
             NavigationRailItem(
-                enabled = false,
-                selected = false,
-                onClick = {},
+                selected = currentRoute == ACTIVITIES_SCREEN,
+                onClick = {
+                    onNavigate(ACTIVITIES_SCREEN)
+                },
                 icon = {
                     Icon(
                         Icons.Default.Work,
@@ -554,11 +591,19 @@ fun NavRail(navController: NavController) {
             Spacer(modifier = Modifier.size(64.dp))
 
             NavigationRailItem(
+                selected = currentRoute == SUMMARY_SCREEN,
+                onClick = {
+                    onNavigate(SUMMARY_SCREEN)
+                },
+                icon = { Icon(Icons.Default.Timeline, null) },
+                label = { Text(stringResource(R.string.summary_title)) }
+            )
+            Spacer(modifier = Modifier.size(64.dp))
+
+            NavigationRailItem(
                 selected = currentRoute == SETTINGS_SCREEN,
                 onClick = {
-                    if (currentRoute != SETTINGS_SCREEN) {
-                        navController.navigate(SETTINGS_SCREEN)
-                    }
+                    onNavigate(SETTINGS_SCREEN)
                 },
                 icon = {
                     Icon(
@@ -660,23 +705,16 @@ fun TabsBar(
     }
 }
 
-suspend fun checkUpdates(context: Context) : Boolean {
-    val current = getCurrentVersion(context)
-    var latest: String? = null
-    try {
-        latest = getLatestVersion()
+suspend fun checkUpdates(context: Context): Boolean {
+    val current = getCurrentVersion(context) ?: return false
+    return try {
+        isNewVersionAvailable(current, getLatestVersion(isPrereleaseVersion(current)))
+    } catch (e: kotlinx.coroutines.CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Log.w("Updater", "Could not check for an update", e)
+        false
     }
-    catch (e: Exception) {
-        Log.e("Updater", "Exception: $e")
-        Toast.makeText(context, R.string.updater_fail, Toast.LENGTH_LONG).show()
-    }
-
-    var result = false
-    if (!latest.isNullOrBlank()) {
-        result = isNewVersionAvailable(current!!, latest)
-    }
-
-    return result
 }
 
 /*

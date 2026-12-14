@@ -1,9 +1,8 @@
 package com.aurikqq.planify.ui.theme
 
 import android.os.Build
-import androidx.compose.animation.animateColor
+import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.core.updateTransition
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
@@ -12,8 +11,13 @@ import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.LocalContext
 
 private val DarkColorScheme = darkColorScheme(
@@ -72,78 +76,84 @@ fun animateColorScheme(
     targetScheme: ColorScheme,
     durationMillis: Int = 400
 ): ColorScheme {
-    val transition = updateTransition(targetState = targetScheme, label = "colorSchemeTransition")
+    var displayed by remember { mutableStateOf(targetScheme) }
+    LaunchedEffect(targetScheme) {
+        val previous = displayed
+        if (previous === targetScheme) return@LaunchedEffect
+        animate(0f, 1f, animationSpec = tween(durationMillis)) { fraction, _ ->
+            displayed = blendColorSchemes(previous, targetScheme, fraction)
+        }
+        displayed = targetScheme
+    }
+    return displayed
+}
 
-    @Composable
-    fun animate(target: (ColorScheme) -> Color, label: String) =
-        transition.animateColor(
-            transitionSpec = { tween(durationMillis) },
-            label = label
-        ) { target(it) }.value
+private fun blendColorSchemes(from: ColorScheme, to: ColorScheme, fraction: Float): ColorScheme {
+    fun blend(color: (ColorScheme) -> Color): Color = lerp(color(from), color(to), fraction)
 
     return ColorScheme(
-        primary = animate({ it.primary }, "primary"),
-        onPrimary = animate({ it.onPrimary }, "onPrimary"),
-        primaryContainer = animate({ it.primaryContainer }, "primaryContainer"),
-        onPrimaryContainer = animate({ it.onPrimaryContainer }, "onPrimaryContainer"),
+        primary = blend { it.primary },
+        onPrimary = blend { it.onPrimary },
+        primaryContainer = blend { it.primaryContainer },
+        onPrimaryContainer = blend { it.onPrimaryContainer },
 
-        inversePrimary = animate({ it.inversePrimary }, "inversePrimary"),
+        inversePrimary = blend { it.inversePrimary },
 
-        secondary = animate({ it.secondary }, "secondary"),
-        onSecondary = animate({ it.onSecondary }, "onSecondary"),
-        secondaryContainer = animate({ it.secondaryContainer }, "secondaryContainer"),
-        onSecondaryContainer = animate({ it.onSecondaryContainer }, "onSecondaryContainer"),
+        secondary = blend { it.secondary },
+        onSecondary = blend { it.onSecondary },
+        secondaryContainer = blend { it.secondaryContainer },
+        onSecondaryContainer = blend { it.onSecondaryContainer },
 
-        tertiary = animate({ it.tertiary }, "tertiary"),
-        onTertiary = animate({ it.onTertiary }, "onTertiary"),
-        tertiaryContainer = animate({ it.tertiaryContainer }, "tertiaryContainer"),
-        onTertiaryContainer = animate({ it.onTertiaryContainer }, "onTertiaryContainer"),
+        tertiary = blend { it.tertiary },
+        onTertiary = blend { it.onTertiary },
+        tertiaryContainer = blend { it.tertiaryContainer },
+        onTertiaryContainer = blend { it.onTertiaryContainer },
 
-        background = animate({ it.background }, "background"),
-        onBackground = animate({ it.onBackground }, "onBackground"),
+        background = blend { it.background },
+        onBackground = blend { it.onBackground },
 
-        surface = animate({ it.surface }, "surface"),
-        onSurface = animate({ it.onSurface }, "onSurface"),
-        surfaceVariant = animate({ it.surfaceVariant }, "surfaceVariant"),
-        onSurfaceVariant = animate({ it.onSurfaceVariant }, "onSurfaceVariant"),
+        surface = blend { it.surface },
+        onSurface = blend { it.onSurface },
+        surfaceVariant = blend { it.surfaceVariant },
+        onSurfaceVariant = blend { it.onSurfaceVariant },
 
-        surfaceTint = animate({ it.surfaceTint }, "surfaceTint"),
+        surfaceTint = blend { it.surfaceTint },
 
-        inverseSurface = animate({ it.inverseSurface }, "inverseSurface"),
-        inverseOnSurface = animate({ it.inverseOnSurface }, "inverseOnSurface"),
+        inverseSurface = blend { it.inverseSurface },
+        inverseOnSurface = blend { it.inverseOnSurface },
 
-        outline = animate({ it.outline }, "outline"),
-        outlineVariant = animate({ it.outlineVariant }, "outlineVariant"),
+        outline = blend { it.outline },
+        outlineVariant = blend { it.outlineVariant },
 
-        error = animate({ it.error }, "error"),
-        onError = animate({ it.onError }, "onError"),
-        errorContainer = animate({ it.errorContainer }, "errorContainer"),
-        onErrorContainer = animate({ it.onErrorContainer }, "onErrorContainer"),
+        error = blend { it.error },
+        onError = blend { it.onError },
+        errorContainer = blend { it.errorContainer },
+        onErrorContainer = blend { it.onErrorContainer },
 
-        scrim = animate({ it.scrim }, "scrim"),
+        scrim = blend { it.scrim },
 
-        surfaceBright = animate({ it.surfaceBright }, "surfaceBright"),
-        surfaceDim = animate({ it.surfaceDim }, "surfaceDim"),
+        surfaceBright = blend { it.surfaceBright },
+        surfaceDim = blend { it.surfaceDim },
 
-        surfaceContainer = animate({ it.surfaceContainer }, "surfaceContainer"),
-        surfaceContainerLow = animate({ it.surfaceContainerLow }, "surfaceContainerLow"),
-        surfaceContainerLowest = animate({ it.surfaceContainerLowest }, "surfaceContainerLowest"),
-        surfaceContainerHigh = animate({ it.surfaceContainerHigh }, "surfaceContainerHigh"),
-        surfaceContainerHighest = animate({ it.surfaceContainerHighest }, "surfaceContainerHighest"),
+        surfaceContainer = blend { it.surfaceContainer },
+        surfaceContainerLow = blend { it.surfaceContainerLow },
+        surfaceContainerLowest = blend { it.surfaceContainerLowest },
+        surfaceContainerHigh = blend { it.surfaceContainerHigh },
+        surfaceContainerHighest = blend { it.surfaceContainerHighest },
 
-        primaryFixed = animate({ it.primaryFixed }, "primaryFixed"),
-        primaryFixedDim = animate({ it.primaryFixedDim }, "primaryFixedDim"),
-        onPrimaryFixed = animate({ it.onPrimaryFixed }, "onPrimaryFixed"),
-        onPrimaryFixedVariant = animate({ it.onPrimaryFixedVariant }, "onPrimaryFixedVariant"),
+        primaryFixed = blend { it.primaryFixed },
+        primaryFixedDim = blend { it.primaryFixedDim },
+        onPrimaryFixed = blend { it.onPrimaryFixed },
+        onPrimaryFixedVariant = blend { it.onPrimaryFixedVariant },
 
-        secondaryFixed = animate({ it.secondaryFixed }, "secondaryFixed"),
-        secondaryFixedDim = animate({ it.secondaryFixedDim }, "secondaryFixedDim"),
-        onSecondaryFixed = animate({ it.onSecondaryFixed }, "onSecondaryFixed"),
-        onSecondaryFixedVariant = animate({ it.onSecondaryFixedVariant }, "onSecondaryFixedVariant"),
+        secondaryFixed = blend { it.secondaryFixed },
+        secondaryFixedDim = blend { it.secondaryFixedDim },
+        onSecondaryFixed = blend { it.onSecondaryFixed },
+        onSecondaryFixedVariant = blend { it.onSecondaryFixedVariant },
 
-        tertiaryFixed = animate({ it.tertiaryFixed }, "tertiaryFixed"),
-        tertiaryFixedDim = animate({ it.tertiaryFixedDim }, "tertiaryFixedDim"),
-        onTertiaryFixed = animate({ it.onTertiaryFixed }, "onTertiaryFixed"),
-        onTertiaryFixedVariant = animate({ it.onTertiaryFixedVariant }, "onTertiaryFixedVariant"),
+        tertiaryFixed = blend { it.tertiaryFixed },
+        tertiaryFixedDim = blend { it.tertiaryFixedDim },
+        onTertiaryFixed = blend { it.onTertiaryFixed },
+        onTertiaryFixedVariant = blend { it.onTertiaryFixedVariant },
     )
 }

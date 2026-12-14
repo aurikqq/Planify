@@ -15,8 +15,8 @@ android {
         applicationId = "com.aurikqq.planify"
         minSdk = 26
         targetSdk = 36
-        versionCode = 1
-        versionName = "0.4.2"
+        versionCode = 4
+        versionName = "1.0.0-beta1"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -43,6 +43,12 @@ android {
         compose = true
         buildConfig = true
         viewBinding = true
+    }
+}
+
+androidComponents {
+    onVariants { variant ->
+        variant.sources.kotlin?.addStaticSourceDirectory(rootProject.file("agents/kotlin").absolutePath)
     }
 }
 
@@ -73,8 +79,10 @@ dependencies {
     implementation(libs.androidx.compose.animation.core)
     implementation(libs.coil.compose)
     implementation(libs.firebase.firestore)
+    implementation(libs.firebase.auth)
     implementation(libs.play.services.auth)
     implementation(libs.googleid)
+    implementation(libs.androidx.credentials.provider)
     implementation(libs.androidx.navigation.compose)
     implementation(libs.androidx.glance)
     implementation(libs.androidx.glance.appwidget)

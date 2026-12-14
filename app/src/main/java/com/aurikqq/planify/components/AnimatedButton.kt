@@ -1,6 +1,7 @@
 package com.aurikqq.planify.components
 
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.material3.Button
@@ -13,6 +14,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.compositeOver
 
 @Composable
 fun AnimatedButton(
@@ -59,7 +61,7 @@ fun AnimatedElevatedButton(
     disabledContentColor: Color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f),
     content: @Composable RowScope.() -> Unit
 ) {
-    val container by animateColorAsState(if (enabled) containerColor else disabledContainerColor, label = "elevatedButtonContainer")
+    val container by animateColorAsState(if (enabled) containerColor else disabledContainerColor.compositeOver(MaterialTheme.colorScheme.surface), label = "elevatedButtonContainer")
     val contentCol by animateColorAsState(if (enabled) contentColor else disabledContentColor, label = "elevatedButtonContent")
 
     ElevatedButton(
@@ -135,4 +137,28 @@ fun AnimatedTextButton(
         ),
         content = content
     )
+}
+
+
+@Composable
+fun noteActionColors(): Pair<Color, Color> {
+    val colors = MaterialTheme.colorScheme
+    return if (isSystemInDarkTheme()) colors.secondaryContainer to colors.onSecondaryContainer
+    else colors.surfaceContainerHigh to colors.primary
+}
+
+@Composable
+fun AnimatedNoteActionButton(
+    onClick: () -> Unit,
+    enabled: Boolean = true,
+    content: @Composable RowScope.() -> Unit
+) {
+    val (container, foreground) = noteActionColors()
+    if (isSystemInDarkTheme()) {
+        AnimatedTonalButton(onClick, enabled = enabled, containerColor = container,
+            contentColor = foreground, content = content)
+    } else {
+        AnimatedElevatedButton(onClick, enabled = enabled, containerColor = container,
+            contentColor = foreground, content = content)
+    }
 }

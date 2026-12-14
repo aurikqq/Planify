@@ -11,9 +11,14 @@ import android.provider.Settings
 import android.util.Log
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -67,9 +72,16 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.key
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.BiasAlignment
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -80,6 +92,7 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
@@ -88,8 +101,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.aurikqq.planify.ActivityDefinition
+import com.aurikqq.planify.ActivityPlanInput
 import com.aurikqq.planify.AlarmScheduler
 import com.aurikqq.planify.R
+import com.aurikqq.planify.components.AnimatedNoteActionButton
 import com.aurikqq.planify.components.AnimatedButton
 import com.aurikqq.planify.components.AnimatedElevatedButton
 import com.aurikqq.planify.components.PlansUnit
@@ -108,7 +124,9 @@ import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.style.TextDecoration
 
 data class PlansScreenUiState(
+    val loaded: Boolean = false,
     val days: List<Pair<String, String>> = emptyList(),
+    val activities: List<ActivityDefinition> = emptyList(),
     val currentDate: String = "",
     val selectedDate: String = "",
     val selectedPickerDate: String = "",
@@ -208,11 +226,21 @@ fun DaysList(
 ) {
     val uiState by viewModel.uiState.collectAsState()
 
-    LaunchedEffect(uiState.days, uiState.currentDate) {
-        uiState.days.forEach { day ->
-            if (day.second == uiState.currentDate) {
-                viewModel.removeDay(day, false)
-            }
+    val locale = LocalLocale.current.platformLocale
+    val tomorrow = stringResource(R.string.label_tomorrow)
+    val dateLabels = remember(uiState.days, uiState.currentDate, locale, tomorrow) {
+        val format = DateTimeFormatter.ofPattern("dd_MM_uuuu", Locale.ROOT)
+        val current = runCatching { LocalDate.parse(uiState.currentDate, format) }.getOrDefault(LocalDate.now())
+        val output = mutableMapOf<String, DateTimeFormatter>()
+        uiState.days.mapNotNull { day ->
+            val date = runCatching { LocalDate.parse(day.second, format) }.getOrNull() ?: return@mapNotNull null
+            val difference = ChronoUnit.DAYS.between(current, date)
+            val pattern = if (difference in 2..7) "dMMMM E"
+                else if (current.year == date.year) "dMMMM" else "dMMMM yyyy"
+            val label = if (difference == 1L) tomorrow else date.format(output.getOrPut(pattern) {
+                DateTimeFormatter.ofPattern(android.text.format.DateFormat.getBestDateTimePattern(locale, pattern), locale)
+            })
+            day to label
         }
     }
 
@@ -224,36 +252,13 @@ fun DaysList(
                 DaysListItem(uiState, stringResource(R.string.label_today), uiState.currentDate == uiState.selectedPickerDate,
                     onClick = { onDateSelected(uiState.currentDate) })
 
-                for (day in uiState.days) {
+                for ((day, date) in dateLabels) {
                     val selected = day.second == uiState.selectedPickerDate
-                    val format = DateTimeFormatter.ofPattern("dd_MM_yyyy", LocalLocale.current.platformLocale)
-
-                    val itemDate = LocalDate.parse(day.second, format)
-                    val currentDate = LocalDate.now()
-                    val difference = ChronoUnit.DAYS.between(currentDate, itemDate)
-                    val date: String
-
-                    if (difference != 1L) {
-                        val pattern = if (difference in 2..7) "dMMMM E"
-                                     else if (currentDate.year == itemDate.year) "dMMMM"
-                                     else "dMMMM yyyy"
-                        val outputFormat = DateTimeFormatter.ofPattern(
-                            android.text.format.DateFormat.getBestDateTimePattern(LocalLocale.current.platformLocale, pattern),
-                            LocalLocale.current.platformLocale
-                        )
-
-                        date = LocalDate.parse(day.second, format)
-                            .format(outputFormat)
-                    }
-                    else {
-                        date = stringResource(R.string.label_tomorrow)
-                    }
-
                     DaysListItem(uiState, date, selected, uiState.isDaysListEditing,
                         {
                             if (uiState.days.size != 1) {
                                 if (uiState.selectedPickerDate == day.second) {
-                                    onDateSelected(uiState.days[uiState.days.indexOf(day) - 1].second)
+                                    onDateSelected(uiState.days.getOrNull(uiState.days.indexOf(day) - 1)?.second ?: uiState.currentDate)
                                 }
                             }
                             else {
@@ -277,6 +282,51 @@ fun DailyPlansScreen(
     viewModel: PlansScreenViewModel = viewModel(),
     //onPlansRendered: (Rect) -> Unit
 ) {
+    if (!uiState.loaded) {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            androidx.compose.material3.CircularProgressIndicator()
+        }
+        return
+    }
+    val selected = uiState.email to uiState.selectedPickerDate
+    var visible by remember { mutableStateOf(selected) }
+    var previousDay by remember { mutableStateOf(uiState) }
+    val opacity = remember { Animatable(1f) }
+    SideEffect {
+        if (visible == selected) previousDay = uiState
+    }
+    LaunchedEffect(selected) {
+        if (selected != visible) {
+            if (selected.first != visible.first) opacity.snapTo(0f)
+            else opacity.animateTo(0.18f, tween(100))
+            visible = selected
+        }
+        opacity.animateTo(1f, tween(160))
+    }
+    key(visible) {
+        val active = visible == selected
+        Box(Modifier.fillMaxSize().graphicsLayer { alpha = opacity.value }) {
+            DailyPlansContent(context, if (active) uiState else previousDay, viewModel, active)
+        }
+    }
+
+}
+
+@Composable
+private fun DailyPlansContent(
+    context: Context,
+    uiState: PlansScreenUiState,
+    viewModel: PlansScreenViewModel,
+    active: Boolean
+) {
+    var planInput by remember(uiState.selectedPickerDate, uiState.isPlanEditing) {
+        mutableStateOf(TextFieldValue(uiState.tempPlanInput, TextRange(uiState.tempPlanInput.length)))
+    }
+    LaunchedEffect(uiState.tempPlanInput) {
+        if (planInput.text != uiState.tempPlanInput) {
+            planInput = TextFieldValue(uiState.tempPlanInput, TextRange(uiState.tempPlanInput.length))
+        }
+    }
     val permissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { _ ->
@@ -303,7 +353,7 @@ fun DailyPlansScreen(
         hasNotificationPermission && hasAlarmPermission
     }
 
-    if (uiState.isPermissionDialogShown) {
+    if (active && uiState.isPermissionDialogShown) {
         AlertDialog(
             onDismissRequest = { viewModel.hidePermissionDialog() },
             title = { Text(stringResource(R.string.permission_dialog_title)) },
@@ -335,6 +385,7 @@ fun DailyPlansScreen(
     }
 
     val top by animateDpAsState(if (uiState.havePlans) 24.dp else 48.dp, tween())
+    val verticalBias by animateFloatAsState(if (uiState.havePlans) -1f else 0f, tween(240), label = "planListAlignment")
     val bottomLabels = listOf(
         stringResource(R.string.bottom_text_no_plans_0),
         stringResource(R.string.bottom_text_no_plans_1),
@@ -350,7 +401,7 @@ fun DailyPlansScreen(
 
     LazyColumn(
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = if (uiState.havePlans) Arrangement.Top else Arrangement.Center,
+        verticalArrangement = Arrangement.spacedBy(0.dp, BiasAlignment.Vertical(verticalBias)),
         contentPadding = PaddingValues(
             start = 8.dp, top = top, end = 8.dp,
             bottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + 80.dp + 32.dp
@@ -358,206 +409,179 @@ fun DailyPlansScreen(
         modifier = Modifier
             .fillMaxSize()
             .imePadding()
-            .animateContentSize()
             //.snowfall()
     ) {
-        if (uiState.havePlans && uiState.plansForSelectedDate.isNotBlank()) {
-            item {
-                Card(
-                    elevation = CardDefaults.cardElevation(0.dp),
-                    modifier = Modifier
-                        .padding(8.dp)
-                        .widthIn(max = 800.dp)
-                        .fillMaxWidth()
-                        .shadow(
-                            elevation = 4.dp,
-                            shape = RoundedCornerShape(12.dp),
-                            clip = false
-                        )
-//                        .onGloballyPositioned { coords ->
-//                            val position = coords.positionInRoot()
-//                            val size = coords.size
-//
-//                            val rect = Rect(
-//                                position.x.toInt(),
-//                                position.y.toInt(),
-//                                (position.x + size.width).toInt(),
-//                                (position.y + size.height).toInt()
-//                            )
-//                            onPlansRendered(rect)
-//                        }
-                ) {
-                    Column(modifier = Modifier.padding(16.dp)) {
-                        Text(
-                            text = stringResource(R.string.plans_card_title),
-                            fontSize = 18.sp,
-                            fontWeight = FontWeight.Medium,
-                            modifier = Modifier
-                                .padding(bottom = 8.dp)
-                        )
-                        uiState.plansForSelectedDate.lines().forEachIndexed { index, str ->
-                            if (str.isNotBlank()) {
-                                if (str.replace(" ", "").startsWith(uiState.plansPrefix)) {
-                                    val prefix = uiState.plansPrefix
-                                    val isDone = str.contains("$prefix*")
-                                    val cleanText = if (isDone) {
-                                        str.replaceFirst("$prefix*", "").trim()
-                                    } else {
-                                        str.replaceFirst(prefix, "").trim()
-                                    }
+        item("plans") {
+            AnimatedVisibility(
+                visible = uiState.havePlans && uiState.plansForSelectedDate.isNotBlank() && !uiState.isPlanEditing,
+                enter = expandVertically() + fadeIn(),
+                exit = shrinkVertically() + fadeOut()
+            ) {
+                Column {
+                    Card(
+                        elevation = CardDefaults.cardElevation(0.dp),
+                        modifier = Modifier
+                            .padding(8.dp)
+                            .widthIn(max = 800.dp)
+                            .fillMaxWidth()
+                            .shadow(
+                                elevation = 4.dp,
+                                shape = RoundedCornerShape(12.dp),
+                                clip = false
+                            )
+    //                        .onGloballyPositioned { coords ->
+    //                            val position = coords.positionInRoot()
+    //                            val size = coords.size
+    //
+    //                            val rect = Rect(
+    //                                position.x.toInt(),
+    //                                position.y.toInt(),
+    //                                (position.x + size.width).toInt(),
+    //                                (position.y + size.height).toInt()
+    //                            )
+    //                            onPlansRendered(rect)
+    //                        }
+                    ) {
+                        Column(modifier = Modifier.padding(16.dp).animateContentSize()) {
+                            Text(
+                                text = stringResource(R.string.plans_card_title),
+                                fontSize = 18.sp,
+                                fontWeight = FontWeight.Medium,
+                                modifier = Modifier
+                                    .padding(bottom = 8.dp)
+                            )
+                            uiState.plansForSelectedDate.lines().forEachIndexed { index, str ->
+                                if (str.isNotBlank()) {
+                                    if (str.trimStart().startsWith(uiState.plansPrefix)) {
+                                        val prefix = uiState.plansPrefix
+                                        val isDone = str.trimStart().startsWith("$prefix*")
+                                        val cleanText = if (isDone) {
+                                            str.replaceFirst("$prefix*", "").trim()
+                                        } else {
+                                            str.replaceFirst(prefix, "").trim()
+                                        }
 
-                                    PlansUnit(
-                                        isDone = isDone,
-                                        text = cleanText,
-                                        onClick = { viewModel.togglePlanCompletion(index) }
-                                    )
-                                } else {
-                                    Text(
-                                        text = str,
-                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
-                                    )
+                                        PlansUnit(
+                                            isDone = isDone,
+                                            text = cleanText,
+                                            onClick = { if (active) viewModel.togglePlanCompletion(index) },
+                                            enabled = active
+                                        )
+                                    } else {
+                                        Text(
+                                            text = str,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
+                                        )
+                                    }
                                 }
                             }
                         }
                     }
+                    Spacer(modifier = Modifier.size(24.dp))
                 }
-                Spacer(modifier = Modifier.size(32.dp))
             }
         }
-        item {
-            if (uiState.isPlanEditing) {
-                OutlinedTextField(
-                    value = uiState.tempPlanInput,
-                    label = { Text(stringResource(R.string.label_edit_plans)) },
-                    onValueChange = { viewModel.onTempPlanInputChange(it) },
-                    keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
-                    modifier = Modifier
-                        .padding(8.dp)
-                        .defaultMinSize(minHeight = 120.dp)
-                        .sizeIn(maxWidth = 800.dp, maxHeight = 600.dp)
-                )
-            } else {
+        item("editor") {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                val onInputChange: (TextFieldValue) -> Unit = {
+                    if (active) {
+                        planInput = it
+                        viewModel.onTempPlanInputChange(it.text)
+                    }
+                }
+                val inputLabel = when {
+                    uiState.isPlanEditing -> R.string.label_edit_plans
+                    uiState.havePlans -> R.string.label_add_plans
+                    else -> R.string.label_set_plans
+                }
                 Card(
                     elevation = CardDefaults.cardElevation(4.dp),
-                    modifier = Modifier
-                        .widthIn(max = 800.dp)
-                        .fillMaxWidth()
-                        .defaultMinSize(minHeight = 120.dp)
-                        .padding(8.dp)
+                    modifier = Modifier.widthIn(max = 800.dp).fillMaxWidth().padding(8.dp).animateContentSize()
                 ) {
-                    OutlinedTextField(
-                        value = uiState.tempPlanInput,
-                        keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
-                        label = {
-                            Text(
-                                text = if (uiState.havePlans) stringResource(R.string.label_add_plans) else stringResource(
-                                    R.string.label_set_plans
-                                )
-                            )
-                        },
-                        onValueChange = { viewModel.onTempPlanInputChange(it) },
-                        modifier = Modifier
-                            .padding(16.dp)
-                            .defaultMinSize(minHeight = 120.dp)
-                            .fillMaxWidth()
-                            .heightIn(max = 600.dp)
-                    )
+                    ActivityPlanInput(planInput, onInputChange, stringResource(inputLabel),
+                        uiState.activities, uiState.plansPrefix,
+                        Modifier.padding(16.dp).heightIn(max = 600.dp), enabled = active)
                 }
+                Spacer(modifier = Modifier.size(16.dp))
+                AnimatedContent(
+                    targetState = uiState.havePlans to uiState.isPlanEditing,
+                    transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(100)) },
+                    label = "planActions"
+                ) { (hasPlans, editing) ->
+                    if (!hasPlans) {
+                        val isEnabled = active && uiState.tempPlanInput.isNotBlank()
 
-            }
-            Spacer(modifier = Modifier.size(16.dp))
-            if (!uiState.havePlans) {
-                val isEnabled = uiState.tempPlanInput.isNotBlank()
-
-                AnimatedButton(
-                    onClick = {
-                        if (!checkPermissions()) {
-                            viewModel.showPermissionDialog()
-                        }
-                        else {
-                            viewModel.updateAccount()
-                            if (uiState.isSignedIn && viewModel.isOnline()) {
-                                viewModel.sendPlansToDatabase(uiState.tempPlanInput)
-                                Log.d("DB", "Send (${uiState.tempPlanInput})")
-                            }
-                            viewModel.saveNewPlans()
-                            viewModel.tempPlans("")
-
-                            createNotificationChannel(context)
-                            AlarmScheduler.schedulePlansReset(context)
-                        }
-                    },
-                    enabled = isEnabled
-                ) {
-                    Text(text = stringResource(R.string.button_set_plans))
-                }
-            } else {
-                Row {
-                    val isAddEnabled = uiState.tempPlanInput.isNotBlank() && !uiState.isPlanEditing
-
-                    AnimatedElevatedButton(
-                        onClick = {
-                            if (!checkPermissions()) {
-                                viewModel.showPermissionDialog()
-                                return@AnimatedElevatedButton
-                            }
-
-                            viewModel.addPlans()
-                            if (uiState.isSignedIn && viewModel.isOnline())
-                                viewModel.sendPlansToDatabase("${uiState.plansForSelectedDate}\n${uiState.tempPlanInput}")
-                            viewModel.tempPlans("")
-                        },
-                        enabled = isAddEnabled
-                    ) {
-                        Text(text = stringResource(R.string.button_add_plans))
-                    }
-                    Spacer(modifier = Modifier.size(32.dp))
-                    if (uiState.isPlanEditing) {
-                        val isFinishEnabled = uiState.tempPlanInput.isNotBlank()
-
-                        AnimatedElevatedButton(
+                        AnimatedButton(
                             onClick = {
-                                if (!checkPermissions()) {
-                                    viewModel.showPermissionDialog()
-                                    return@AnimatedElevatedButton
-                                }
-
-                                viewModel.endEditingPlans()
-                                if (uiState.isSignedIn && viewModel.isOnline())
-                                    viewModel.sendPlansToDatabase(uiState.tempPlanInput)
-                                viewModel.tempPlans("")
+                                viewModel.updateAccount()
+                                viewModel.saveNewPlans()
+                                createNotificationChannel(context)
+                                val repo = (context.applicationContext as com.aurikqq.planify.PlanifyApp).repository
+                                if (repo.getPlansNotificationsEnabled()) AlarmScheduler.scheduleRepeatingAlarm(context)
+                                if (repo.getResetNotificationsEnabled()) AlarmScheduler.schedulePlansReset(context)
+                                if (!checkPermissions()) viewModel.showPermissionDialog()
                             },
-                            enabled = isFinishEnabled
+                            enabled = isEnabled
                         ) {
-                            Text(stringResource(R.string.button_finish_editing))
+                            Text(text = stringResource(R.string.button_set_plans))
                         }
                     } else {
-                        ElevatedButton(
-                            onClick = { viewModel.startEditingPlans() },
-                        ) {
-                            Text(stringResource(R.string.button_edit_plans))
+                        Row {
+                            val isAddEnabled = active && uiState.tempPlanInput.isNotBlank() && !uiState.isPlanEditing && !editing
+
+                            AnimatedNoteActionButton(
+                                onClick = {
+                                    viewModel.addPlans()
+                                    },
+                                enabled = isAddEnabled
+                            ) {
+                                Text(text = stringResource(R.string.button_add_plans))
+                            }
+                            Spacer(modifier = Modifier.size(32.dp))
+                            if (editing) {
+                                val isFinishEnabled = active && uiState.isPlanEditing && uiState.tempPlanInput.isNotBlank()
+
+                                AnimatedElevatedButton(
+                                    onClick = {
+                                        viewModel.endEditingPlans()
+                                            },
+                                    enabled = isFinishEnabled
+                                ) {
+                                    Text(stringResource(R.string.button_finish_editing))
+                                }
+                            } else {
+                                AnimatedNoteActionButton(
+                                    onClick = { viewModel.startEditingPlans() },
+                                    enabled = active && !uiState.isPlanEditing
+                                ) {
+                                    Text(stringResource(R.string.button_edit_plans))
+                                }
+                            }
                         }
                     }
                 }
             }
         }
-        item {
-            Spacer(modifier = Modifier.size(32.dp))
+        item("hint") {
+            Column {
+                Spacer(modifier = Modifier.size(32.dp))
 
-            Text(
-                text = if (uiState.havePlans)
-                    stringResource(R.string.bottom_text_have_plans)
-                else if (uiState.isFirstLaunch)
-                    stringResource(R.string.bottom_text_first_launch)
-                else {
-                    labelText
-                }
-                    ,
-                textAlign = TextAlign.Center,
-                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
-                modifier = Modifier
-                    .padding(8.dp)
-            )
+                Text(
+                    text = if (uiState.havePlans)
+                        stringResource(R.string.bottom_text_have_plans)
+                    else if (uiState.isFirstLaunch)
+                        stringResource(R.string.bottom_text_first_launch)
+                    else {
+                        labelText
+                    }
+                        ,
+                    textAlign = TextAlign.Center,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
+                    modifier = Modifier
+                        .padding(8.dp)
+                )
+            }
         }
     }
 }

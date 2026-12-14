@@ -26,10 +26,13 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
@@ -62,6 +65,7 @@ import com.aurikqq.planify.viewmodels.HistoryScreenViewModel
 import com.aurikqq.planify.viewmodels.HistoryScreenViewModelFactory
 
 data class HistoryScreenUiState(
+    val loaded: Boolean = false,
     val plansList: MutableList<Pair<String, String>> = mutableListOf(),
     val email: String = "",
     val isSignedIn: Boolean = false,
@@ -73,16 +77,44 @@ fun HistoryScreen() {
     val context = LocalContext.current
     val viewModel: HistoryScreenViewModel = viewModel(
         factory = HistoryScreenViewModelFactory(
-            Repository(
-                context.getSharedPreferences(
-                    PREFERENCES_NAME, Context.MODE_PRIVATE
-                ),
-                context
-            )
+            (context.applicationContext as com.aurikqq.planify.PlanifyApp).repository
         )
     )
 
     val uiState by viewModel.uiState.collectAsState()
+    val repository = (context.applicationContext as com.aurikqq.planify.PlanifyApp).repository
+    val owner by repository.accountChanged.collectAsState()
+    if (!uiState.loaded || uiState.email != owner) {
+        androidx.compose.foundation.layout.Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            androidx.compose.material3.CircularProgressIndicator()
+        }
+        return
+    }
+
+
+    var pendingDelete by remember { mutableStateOf<Pair<String, String>?>(null) }
+    pendingDelete?.let { plan ->
+        AlertDialog(
+            onDismissRequest = { pendingDelete = null },
+            title = { Text(stringResource(R.string.history_delete_title)) },
+            text = { Text(stringResource(R.string.history_delete_confirm, repository.historyDateLabel(plan.second))) },
+            confirmButton = { TextButton(onClick = {
+                pendingDelete = null
+                viewModel.removeFromHistory(plan.second, plan.first)
+            }) { Text(stringResource(R.string.a11y_delete)) } },
+            dismissButton = { TextButton(onClick = { pendingDelete = null }) {
+                Text(stringResource(R.string.button_cancel))
+            } }
+        )
+    }
+    val historyKeys = remember(uiState.plansList) {
+        val occurrences = mutableMapOf<String, Int>()
+        uiState.plansList.map { plan ->
+            val count = occurrences.getOrDefault(plan.second, 0)
+            occurrences[plan.second] = count + 1
+            "${plan.second}#$count"
+        }
+    }
 
     val height by animateDpAsState(if (uiState.plansList.isNotEmpty()) 24.dp else 48.dp, tween())
     LazyColumn(
@@ -98,12 +130,13 @@ fun HistoryScreen() {
             //.snowfall()
     ) {
         if (uiState.plansList.isNotEmpty()) {
-            items(uiState.plansList, key = { it.second }) { plan ->
+            itemsIndexed(uiState.plansList, key = { index, _ -> historyKeys[index] }) { _, plan ->
                 var isCardExpanded by rememberSaveable(plan.second) { mutableStateOf(false) }
                 val deg by animateFloatAsState(if (isCardExpanded) 180f else 0f)
                 Card(
                     elevation = CardDefaults.cardElevation(4.dp),
                     modifier = Modifier
+                        .animateItem()
                         .widthIn(max = 800.dp)
                         .fillMaxWidth()
                         .defaultMinSize(minHeight = 120.dp)
@@ -116,7 +149,7 @@ fun HistoryScreen() {
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Text(
-                                text = plan.second,
+                                text = repository.historyDateLabel(plan.second),
                                 fontSize = 20.sp,
                                 fontWeight = FontWeight.Medium,
                                 modifier = Modifier
@@ -128,7 +161,7 @@ fun HistoryScreen() {
                             ) {
                                 Icon(
                                     imageVector = Icons.Default.KeyboardArrowDown,
-                                    null,
+                                    contentDescription = stringResource(if (isCardExpanded) R.string.a11y_collapse else R.string.a11y_expand),
                                     modifier = Modifier
                                         .rotate(deg)
                                 )
@@ -142,9 +175,9 @@ fun HistoryScreen() {
                             Column {
                                 plan.first.lines().forEachIndexed { index, str ->
                                     if (str.isNotBlank()) {
-                                        if (str.replace(" ", "").startsWith(uiState.plansPrefix)) {
+                                        if (str.trimStart().startsWith(uiState.plansPrefix)) {
                                             val prefix = uiState.plansPrefix
-                                            val isDone = str.contains("$prefix*")
+                                            val isDone = str.trimStart().startsWith("$prefix*")
                                             val cleanText = if (isDone) {
                                                 str.replaceFirst("$prefix*", "").trim()
                                             } else {
@@ -159,7 +192,7 @@ fun HistoryScreen() {
                                         } else {
                                             Text(
                                                 text = str,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                color = MaterialTheme.colorScheme.onSurface,
                                                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
                                             )
                                         }
@@ -171,11 +204,11 @@ fun HistoryScreen() {
                         Row (horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) {
                             IconButton(
                                 onClick = {
-                                    viewModel.removeFromHistory(plan.second)
+                                    pendingDelete = plan
                                 },
                                 shape = RoundedCornerShape(12.dp)
                             ) {
-                                Icon(Icons.Default.Delete, null)
+                                Icon(Icons.Default.Delete, stringResource(R.string.a11y_delete))
                             }
                         }
                     }
@@ -183,11 +216,11 @@ fun HistoryScreen() {
                 Spacer(modifier = Modifier.size(16.dp))
             }
         } else {
-            item {
+            item("empty") {
                 Text(
                     text = stringResource(R.string.history_empty_message),
                     color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
-                    modifier = Modifier.padding(start = 16.dp)
+                    modifier = Modifier.animateItem().padding(start = 16.dp)
                 )
             }
         }

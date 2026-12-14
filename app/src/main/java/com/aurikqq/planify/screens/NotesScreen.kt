@@ -1,11 +1,12 @@
 package com.aurikqq.planify.screens
 
 import android.content.Context
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.togetherWith
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -13,6 +14,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -39,6 +41,8 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ElevatedButton
@@ -59,7 +63,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -77,6 +80,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.aurikqq.planify.PREFERENCES_NAME
 import com.aurikqq.planify.R
 import com.aurikqq.planify.Repository
+import com.aurikqq.planify.components.AnimatedNoteActionButton
 import com.aurikqq.planify.components.AnimatedButton
 import com.aurikqq.planify.components.AnimatedElevatedButton
 import com.aurikqq.planify.components.AnimatedTonalButton
@@ -87,6 +91,7 @@ import com.aurikqq.planify.viewmodels.NotesScreenViewModel
 import com.aurikqq.planify.viewmodels.NotesScreenViewModelFactory
 
 data class NotesScreenUiState(
+    val loaded: Boolean = false,
     val notes: MutableList<Note> = mutableListOf(),
     val tempNoteTitle: String = "",
     val tempNote: String = "",
@@ -104,18 +109,38 @@ fun NotesScreen(modifier: Modifier = Modifier) {
 
     val viewModel: NotesScreenViewModel = viewModel(
         factory = NotesScreenViewModelFactory(
-            Repository(
-                context.getSharedPreferences(
-                    PREFERENCES_NAME, Context.MODE_PRIVATE
-                ),
-                context
-            )
+            (context.applicationContext as com.aurikqq.planify.PlanifyApp).repository
         )
     )
 
     val uiState by viewModel.uiState.collectAsState()
+
+    val repository = (context.applicationContext as com.aurikqq.planify.PlanifyApp).repository
+    val owner by repository.accountChanged.collectAsState()
+    if (!uiState.loaded || uiState.email != owner) {
+        androidx.compose.foundation.layout.Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            androidx.compose.material3.CircularProgressIndicator()
+        }
+        return
+    }
     val focusRequester = remember { FocusRequester() }
     val keyboardController = LocalSoftwareKeyboardController.current
+
+    var pendingDelete by remember { mutableStateOf<Note?>(null) }
+    pendingDelete?.let { note ->
+        AlertDialog(
+            onDismissRequest = { pendingDelete = null },
+            title = { Text(stringResource(R.string.note_delete_title)) },
+            text = { Text(stringResource(R.string.note_delete_confirm, note.title)) },
+            confirmButton = { TextButton(onClick = {
+                pendingDelete = null
+                viewModel.removeNote(note)
+            }) { Text(stringResource(R.string.a11y_delete)) } },
+            dismissButton = { TextButton(onClick = { pendingDelete = null }) {
+                Text(stringResource(R.string.button_cancel))
+            } }
+        )
+    }
 
     val height by animateDpAsState(if (uiState.notes.isNotEmpty()) 24.dp else 48.dp, tween())
     LazyColumn(
@@ -139,14 +164,15 @@ fun NotesScreen(modifier: Modifier = Modifier) {
 
             items(uiState.notes, key = { it.id }) { note ->
                 NoteCard(note, viewModel, uiState,
-                    keyboardController, focusRequester, Modifier)
+                    keyboardController, focusRequester, Modifier.animateItem(), onDelete = { pendingDelete = note })
             }
 
             if (uiState.isNotesButtonAtEnd) {
                 addNoteSection(uiState, viewModel)
             }
         } else {
-            item {
+            item("empty") {
+                Column(Modifier.animateItem().fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
                 Icon(
                     Icons.AutoMirrored.Filled.HelpOutline,
                     null,
@@ -162,9 +188,10 @@ fun NotesScreen(modifier: Modifier = Modifier) {
 
                 Spacer(modifier = Modifier.size(24.dp))
 
-                EmptyNoteCard(uiState, viewModel, Modifier.animateItem(placementSpec = spring()))
+                EmptyNoteCard(uiState, viewModel, Modifier)
 
                 Spacer(modifier = Modifier.size(24.dp))
+                }
             }
             item {
                 val isEnabled = uiState.tempNote.isNotBlank() && uiState.tempNoteTitle.isNotBlank()
@@ -184,48 +211,53 @@ private fun androidx.compose.foundation.lazy.LazyListScope.addNoteSection(
     uiState: NotesScreenUiState,
     viewModel: NotesScreenViewModel
 ) {
-    item {
-        if (!uiState.isAddingNote) {
-            val isEnabled = !uiState.isEditing
+    item("addNote") {
+        AnimatedContent(
+            targetState = uiState.isAddingNote,
+            transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(100)) },
+            label = "addNoteEditor"
+        ) { adding ->
+            if (!adding) {
+                val isEnabled = !uiState.isEditing && !uiState.isAddingNote
 
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                AnimatedButton(
-                    onClick = { viewModel.isAddingNote(true) },
-                    enabled = isEnabled
-                ) {
-                    Text(stringResource(R.string.label_add_note))
-                }
-            }
-        } else {
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                EmptyNoteCard(uiState, viewModel, Modifier)
-
-                Spacer(Modifier.size(32.dp))
-
-                Row(
-                    horizontalArrangement = Arrangement.SpaceAround,
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    ElevatedButton(
-                        onClick = { viewModel.isAddingNote(false) }
-                    ) {
-                        Text(stringResource(R.string.button_cancel))
-                    }
-
-                    val isSetEnabled =
-                        uiState.tempNote.isNotBlank() && uiState.tempNoteTitle.isNotBlank()
-
                     AnimatedButton(
-                        onClick = {
-                            viewModel.setNote()
-                            viewModel.isAddingNote(false)
-                        },
-                        enabled = isSetEnabled
+                        onClick = { viewModel.isAddingNote(true) },
+                        enabled = isEnabled
                     ) {
-                        Text(stringResource(R.string.button_add_plans))
+                        Text(stringResource(R.string.label_add_note))
+                    }
+                }
+            } else {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    EmptyNoteCard(uiState, viewModel, Modifier)
+
+                    Spacer(Modifier.size(32.dp))
+
+                    Row(
+                        horizontalArrangement = Arrangement.SpaceAround,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        ElevatedButton(
+                            onClick = { viewModel.isAddingNote(false) }
+                        ) {
+                            Text(stringResource(R.string.button_cancel))
+                        }
+
+                        val isSetEnabled =
+                            uiState.isAddingNote && uiState.tempNote.isNotBlank() && uiState.tempNoteTitle.isNotBlank()
+
+                        AnimatedButton(
+                            onClick = {
+                                viewModel.setNote()
+                            },
+                            enabled = isSetEnabled
+                        ) {
+                            Text(stringResource(R.string.button_add_plans))
+                        }
                     }
                 }
             }
@@ -236,32 +268,23 @@ private fun androidx.compose.foundation.lazy.LazyListScope.addNoteSection(
 @Composable
 fun NoteCard(
     note: Note, viewModel: NotesScreenViewModel, uiState: NotesScreenUiState,
-    keyboardController: SoftwareKeyboardController?, focusRequester: FocusRequester, modifier: Modifier
+    keyboardController: SoftwareKeyboardController?, focusRequester: FocusRequester, modifier: Modifier,
+    onDelete: () -> Unit
 ) {
-    var isRemoving by remember { mutableStateOf(false) }
-    val alpha by animateFloatAsState(if (isRemoving) 0.5f else 1f)
-
-    AnimatedVisibility(
-        visible = !isRemoving,
-        exit = fadeOut() + shrinkVertically(
-            animationSpec = tween(300)
-        ),
-        modifier = modifier
-    ) {
+    Box(modifier) {
         Card(
             elevation = CardDefaults.cardElevation(4.dp),
             modifier = Modifier
                 .widthIn(max = 800.dp)
                 .fillMaxWidth()
                 .defaultMinSize(minHeight = 120.dp)
-                .alpha(alpha)
                 .padding(8.dp)
         ) {
             var isEditing by remember { mutableStateOf(false) }
             var isExpanded by rememberSaveable(note.id) { mutableStateOf(note.isExpanded) }
             val deg by animateFloatAsState(if (isExpanded) 180f else 0f)
 
-            Column(modifier = Modifier.padding(16.dp)) {
+            Column(modifier = Modifier.padding(16.dp).animateContentSize()) {
                 if (!isEditing) {
                     Row(
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -270,6 +293,7 @@ fun NoteCard(
                     ) {
                         Text(
                             note.title,
+                            color = MaterialTheme.colorScheme.onSurface,
                             fontSize = 20.sp,
                             fontWeight = FontWeight.Medium,
                             modifier = Modifier
@@ -284,7 +308,7 @@ fun NoteCard(
                             shape = RoundedCornerShape(12.dp)
                         ) {
                             Icon(
-                                Icons.Default.KeyboardArrowDown, null,
+                                Icons.Default.KeyboardArrowDown, stringResource(if (isExpanded) R.string.a11y_collapse else R.string.a11y_expand),
                                 modifier = modifier
                                     .rotate(deg)
                             )
@@ -299,8 +323,8 @@ fun NoteCard(
                             note.text.lines().forEachIndexed { index, str ->
                                 if (str.isNotBlank()) {
                                     val prefix = uiState.plansPrefix
-                                    if (str.replace(" ", "").startsWith(prefix)) {
-                                        val isDone = str.contains("$prefix*")
+                                    if (str.trimStart().startsWith(prefix)) {
+                                        val isDone = str.trimStart().startsWith("$prefix*")
                                         val cleanText = if (isDone) {
                                             str.replaceFirst("$prefix*", "").trim()
                                         } else {
@@ -315,7 +339,7 @@ fun NoteCard(
                                     } else {
                                         Text(
                                             text = str,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            color = MaterialTheme.colorScheme.onSurface,
                                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
                                         )
                                     }
@@ -332,7 +356,7 @@ fun NoteCard(
                         textStyle = LocalTextStyle.current.copy(
                             fontSize = 18.sp,
                             fontWeight = FontWeight.Medium,
-                            color = MaterialTheme.colorScheme.onBackground
+                            color = MaterialTheme.colorScheme.onSurface
                         ),
                         keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
                         modifier = Modifier
@@ -350,7 +374,7 @@ fun NoteCard(
                             viewModel.onNoteTextEditingInput(note, it)
                         },
                         textStyle = LocalTextStyle.current.copy(
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            color = MaterialTheme.colorScheme.onSurface
                         ),
                         keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
                         modifier = Modifier
@@ -368,41 +392,23 @@ fun NoteCard(
                         Row {
                             if (isExpanded) {
                                 val isChangeEnabled = !uiState.isEditing && !uiState.isAddingNote
-                                if (isSystemInDarkTheme()) {
-                                    AnimatedTonalButton(
-                                        onClick = {
-                                            isEditing = true
-                                            viewModel.isEditing(true)
-                                        },
-                                        enabled = isChangeEnabled
-                                    ) {
-                                        Text(stringResource(R.string.button_change))
-                                    }
-                                }
-                                else {
-                                    AnimatedElevatedButton(
-                                        onClick = {
-                                            isEditing = true
-                                            viewModel.isEditing(true)
-                                        },
-                                        enabled = isChangeEnabled,
-                                        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                        contentColor = MaterialTheme.colorScheme.primary
-                                    ) {
-                                        Text(stringResource(R.string.button_change))
-                                    }
+                                AnimatedNoteActionButton(
+                                    onClick = {
+                                        isEditing = true
+                                        viewModel.isEditing(true)
+                                    },
+                                    enabled = isChangeEnabled
+                                ) {
+                                    Text(stringResource(R.string.button_change))
                                 }
                             }
                         }
 
                         IconButton(
-                            onClick = {
-                                viewModel.removeNote(note)
-                                //isRemoving = true
-                            },
+                            onClick = onDelete,
                             shape = RoundedCornerShape(12.dp)
                         ) {
-                            Icon(Icons.Default.Delete, null)
+                            Icon(Icons.Default.Delete, stringResource(R.string.a11y_delete))
                         }
                     } else {
                         if (isSystemInDarkTheme()) {

@@ -5,12 +5,11 @@ import android.widget.Toast
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
-import com.aurikqq.planify.KEY_DAILY_PLANS_LIST
+import com.aurikqq.planify.togglePlanLine
+import com.aurikqq.planify.replaceActivityInput
 import com.aurikqq.planify.R
 import com.aurikqq.planify.Repository
 import com.aurikqq.planify.screens.PlansScreenUiState
-import com.google.firebase.Firebase
-import com.google.firebase.firestore.firestore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -18,6 +17,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.sync.withLock
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import java.util.Locale
@@ -36,16 +36,45 @@ class PlansScreenViewModelFactory(
 class PlansScreenViewModel(private val repo: Repository) : ViewModel() {
     private val _uiState = MutableStateFlow(PlansScreenUiState())
     val uiState = _uiState.asStateFlow()
-    val db = Firebase.firestore
+
+    private val dateFormat = DateTimeFormatter.ofPattern("dd_MM_uuuu", Locale.ROOT)
+    private val maintenance = kotlinx.coroutines.sync.Mutex()
+    private val savingDrafts = mutableSetOf<Pair<String, String>>()
 
     init {
         loadInitialData()
         observeRepositoryChanges()
+        viewModelScope.launch {
+            repo.daysUpdatedFlow.collect {
+                if (!_uiState.value.loaded) return@collect
+                val owner = repo.accountChanged.value
+                val days = repo.pruneDayList(LocalDate.now())
+                if (owner != repo.accountChanged.value) return@collect
+                _uiState.update { state -> state.copy(days = days) }
+            }
+        }
+        viewModelScope.launch {
+            var lastAccount = repo.accountChanged.value
+            repo.accountChanged.collect { account ->
+                if (account != lastAccount) {
+                    lastAccount = account
+                    val today = LocalDate.now().format(dateFormat)
+                    _uiState.update { it.copy(
+                        selectedPickerDate = today, currentDate = today,
+                        plansForSelectedDate = repo.getPlansForDate(today), havePlans = repo.havePlansForDate(today),
+                        tempPlanInput = repo.getTempPlans(today), isPlanEditing = repo.isEditingPlans(today),
+                        activities = emptyList(), days = emptyList(), plansPrefix = repo.getPlansPrefix(),
+                        isSignedIn = repo.getIsSignedIn(), email = account
+                    ) }
+                }
+            }
+        }
     }
 
     private fun observeRepositoryChanges() {
         viewModelScope.launch {
             repo.plansUpdatedFlow.collect {
+                if (!_uiState.value.loaded) return@collect
                 val newPrefix = repo.getPlansPrefix()
                 val newPlans = repo.getPlansForDate(_uiState.value.selectedPickerDate)
 
@@ -53,43 +82,52 @@ class PlansScreenViewModel(private val repo: Repository) : ViewModel() {
                     it.copy(
                         plansPrefix = newPrefix,
                         plansForSelectedDate = newPlans,
-                        tempPlanInput = if (it.isPlanEditing) newPlans else it.tempPlanInput
+                        havePlans = repo.havePlansForDate(it.selectedPickerDate),
+                        isSignedIn = repo.getIsSignedIn(),
+                        email = repo.getEmail()
                     )
                 }
             }
         }
     }
 
-    @OptIn(ExperimentalCoroutinesApi::class)
     private fun loadInitialData() {
         viewModelScope.launch {
-            val storageDateFormatter = DateTimeFormatter.ofPattern("dd_MM_yyyy", Locale.getDefault())
-            val currentDate = LocalDate.now().format(storageDateFormatter)
-            val days = withContext(Dispatchers.IO) { repo.getDaysList() }
-            val sortedDays = withContext(Dispatchers.Default) {
-                days.sortedBy { date -> LocalDate.parse(date.second, storageDateFormatter) }
-            }
-            val havePlans = repo.havePlansForDate(currentDate)
-            val isEditing = _uiState.value.isPlanEditing
-
-            _uiState.update {
-                it.copy (
-                    currentDate = currentDate,
-                    selectedPickerDate = currentDate,
-                    days = sortedDays,
-                    plansForSelectedDate = repo.getPlansForDate(currentDate),
-                    tempPlanInput = if (isEditing || !havePlans) repo.getTempPlans() else "",
-                    havePlans = havePlans,
+            val today = LocalDate.now().format(dateFormat)
+            val initial = withContext(Dispatchers.IO) {
+                PlansScreenUiState(
+                    loaded = true,
+                    currentDate = today,
+                    selectedPickerDate = today,
+                    plansForSelectedDate = repo.getPlansForDate(today),
+                    havePlans = repo.havePlansForDate(today),
+                    tempPlanInput = repo.getTempPlans(today),
+                    isPlanEditing = repo.isEditingPlans(today),
                     isFirstLaunch = repo.getIsFirstLaunch(),
                     isUpdatePopupShown = repo.getIsUpdatePopupShown(),
                     plansNotificationsEnabled = repo.getPlansNotificationsEnabled(),
                     resetNotificationsEnabled = repo.getResetNotificationsEnabled(),
+                    plansPrefix = repo.getPlansPrefix(),
                     isSignedIn = repo.getIsSignedIn(),
-                    email = repo.getEmail(),
-                    plansPrefix = repo.getPlansPrefix()
+                    email = repo.getEmail()
                 )
             }
+            _uiState.value = initial
         }
+    }
+
+    fun refreshCurrentDay() {
+        val current = LocalDate.now().format(dateFormat)
+        val previous = _uiState.value.currentDate
+        if (previous.isEmpty() || current == previous) return
+        _uiState.update { state ->
+            val selected = if (state.selectedPickerDate == previous && !state.isPlanEditing &&
+                state.tempPlanInput.isBlank()) current else state.selectedPickerDate
+            state.copy(currentDate = current, selectedPickerDate = selected,
+                plansForSelectedDate = repo.getPlansForDate(selected), havePlans = repo.havePlansForDate(selected),
+                tempPlanInput = repo.getTempPlans(selected), isPlanEditing = repo.isEditingPlans(selected))
+        }
+        refreshActivities()
     }
 
     fun updateAccount() {
@@ -104,68 +142,79 @@ class PlansScreenViewModel(private val repo: Repository) : ViewModel() {
     fun selectDate(date: String) {
         val plans = repo.getPlansForDate(date)
         val havePlans = repo.havePlansForDate(date)
-        println(date)
+        if (date.isBlank() || date == _uiState.value.selectedPickerDate) return
 
         _uiState.update {
             it.copy (
                 selectedPickerDate = date,
                 plansForSelectedDate = plans,
                 havePlans = havePlans,
-                isPlanEditing = false,
-                tempPlanInput = ""
+                isPlanEditing = repo.isEditingPlans(date),
+                tempPlanInput = repo.getTempPlans(date)
             )
         }
     }
 
-    fun onTempPlanInputChange(new: String) {
-        repo.setTempPlans(new)
-
-        _uiState.update { it.copy(tempPlanInput = new) }
-    }
-
-    fun saveNewPlans() {
-        val selectedDate = _uiState.value.selectedPickerDate
-        val newPlans = _uiState.value.tempPlanInput
-
-        if (newPlans.isBlank()) return
-
+    fun refreshActivities() {
         viewModelScope.launch {
-            repo.savePlansForDate(selectedDate, newPlans)
-            repo.sendToast(R.string.toast_set_plans, Toast.LENGTH_SHORT)
-
-            _uiState.update {
-                it.copy(
-                    plansForSelectedDate = newPlans,
-                    havePlans = true,
-                    tempPlanInput = ""
-                )
+            maintenance.withLock {
+                repo.addUpcomingActivities()
+                val activities = withContext(Dispatchers.IO) { repo.getActivities() }
+                val days = repo.pruneDayList(LocalDate.now())
+                _uiState.update {
+                    val date = it.selectedPickerDate
+                    it.copy(activities = activities, days = days,
+                        plansForSelectedDate = repo.getPlansForDate(date), havePlans = repo.havePlansForDate(date))
+                }
             }
         }
     }
 
-    fun addPlans() {
-        val selectedDate = _uiState.value.selectedPickerDate
-        val currentPlans = _uiState.value.plansForSelectedDate
-        val additionalPlans = _uiState.value.tempPlanInput
+    fun insertActivitySuggestion(title: String) {
+        onTempPlanInputChange(replaceActivityInput(_uiState.value.tempPlanInput, _uiState.value.plansPrefix, title))
+    }
 
-        if (additionalPlans.isBlank()) return
+    fun onTempPlanInputChange(new: String) {
+        val state = _uiState.value
+        if (state.email != repo.accountChanged.value) return
+        repo.setTempPlans(state.selectedPickerDate, new, state.isPlanEditing)
 
-        val newPlans = "$currentPlans\n$additionalPlans"
+        _uiState.update { it.copy(tempPlanInput = new) }
+    }
+
+    fun saveNewPlans() = saveDraft(R.string.toast_set_plans, append = true)
+
+    fun addPlans() = saveDraft(R.string.toast_added_plans, append = true)
+
+    private fun saveDraft(message: Int, append: Boolean) {
+        val state = _uiState.value
+        val date = state.selectedPickerDate
+        val owner = state.email
+        if (owner != repo.accountChanged.value) return
+        val key = owner to date
+        val draft = state.tempPlanInput
+        if (draft.isBlank() || date.isBlank() || !savingDrafts.add(key)) return
         viewModelScope.launch {
-            repo.savePlansForDate(selectedDate, newPlans)
-            repo.sendToast(R.string.toast_added_plans, Toast.LENGTH_SHORT)
-
-            _uiState.update {
-                it.copy(
-                    plansForSelectedDate = newPlans,
-                    tempPlanInput = ""
-                )
+            try {
+                val updated = repo.mutatePlans(date, owner, draft) { current ->
+                    if (append && current.isNotBlank()) "$current\n$draft" else draft
+                } ?: return@launch
+                if (owner != repo.accountChanged.value) return@launch
+                _uiState.update {
+                    if (it.selectedPickerDate != date) it
+                    else it.copy(plansForSelectedDate = updated, havePlans = updated.isNotBlank(),
+                        tempPlanInput = repo.getTempPlans(date), isPlanEditing = repo.isEditingPlans(date))
+                }
+                repo.sendToast(message, Toast.LENGTH_SHORT)
+            } finally {
+                savingDrafts.remove(key)
             }
         }
     }
 
     fun startEditingPlans() {
         val plans = _uiState.value.plansForSelectedDate
+        repo.setTempPlans(_uiState.value.selectedPickerDate, plans, true)
 
         _uiState.update {
             it.copy(
@@ -175,23 +224,7 @@ class PlansScreenViewModel(private val repo: Repository) : ViewModel() {
         }
     }
 
-    fun endEditingPlans() {
-        val newPlans = _uiState.value.tempPlanInput
-        val selectedDate = _uiState.value.selectedPickerDate
-
-        viewModelScope.launch {
-            repo.savePlansForDate(selectedDate, newPlans)
-            repo.sendToast(R.string.toast_edited_plans, Toast.LENGTH_SHORT)
-
-            _uiState.update {
-                it.copy(
-                    plansForSelectedDate = newPlans,
-                    isPlanEditing = false,
-                    tempPlanInput = ""
-                )
-            }
-        }
-    }
+    fun endEditingPlans() = saveDraft(R.string.toast_edited_plans, append = false)
 
     fun showDatePicker() {
         _uiState.update {
@@ -226,20 +259,11 @@ class PlansScreenViewModel(private val repo: Repository) : ViewModel() {
     }
 
     fun getDateFromPicker(date: String) {
+        val parsed = runCatching { LocalDate.parse(date, dateFormat) }.getOrNull() ?: return
+        val owner = repo.accountChanged.value
         viewModelScope.launch {
-            val currentDaysList = _uiState.value.days.toMutableList()
-            currentDaysList.add(Pair("", date))
-
-            repo.addDateFromPicker(date)
-
-            val storageDateFormatter = DateTimeFormatter.ofPattern("dd_MM_yyyy", Locale.getDefault())
-            val sortedList = withContext(Dispatchers.Default) {
-                currentDaysList.sortedBy { datePair ->
-                    LocalDate.parse(datePair.second, storageDateFormatter)
-                }
-            }
-
-            _uiState.update { it.copy(days = sortedList) }
+            repo.addDateFromPicker(date, owner)
+            repo.addActivitiesForDate(parsed, owner)
         }
     }
 
@@ -252,33 +276,13 @@ class PlansScreenViewModel(private val repo: Repository) : ViewModel() {
     }
 
     fun removeDay(day: Pair<String, String>, removePlansForCurrentDate: Boolean = true) {
-        viewModelScope.launch {
-            val currentDaysList = _uiState.value.days.toMutableList()
-            currentDaysList.remove(day)
-            if (removePlansForCurrentDate) {
-                val now = LocalDate.now()
-                val storageDateFormatter = DateTimeFormatter.ofPattern("dd_MM_yyyy", Locale.getDefault())
-                val formattedDate = LocalDate.parse(day.second, storageDateFormatter)
-                if (now.isAfter(formattedDate) || now.isEqual(formattedDate)) {
-                    repo.savePlansToHistoryDatabase(day.second, day.first)
-                }
-                repo.removePlansForDate(day.second)
-            }
-            repo.saveDaysList(currentDaysList)
-
-            val storageDateFormatter = DateTimeFormatter.ofPattern("dd_MM_yyyy", Locale.getDefault())
-            val sortedList = withContext(Dispatchers.Default) {
-                currentDaysList.sortedBy { datePair ->
-                    LocalDate.parse(datePair.second, storageDateFormatter)
-                }
-            }
-
-            _uiState.update { it.copy(days = sortedList) }
-        }
+        val owner = _uiState.value.email
+        if (owner != repo.accountChanged.value) return
+        viewModelScope.launch { repo.removeSelectedDay(day.second, removePlansForCurrentDate, owner) }
     }
 
     fun tempPlans(plans: String) {
-        repo.setTempPlans(plans)
+        repo.setTempPlans(_uiState.value.selectedPickerDate, plans, _uiState.value.isPlanEditing)
         _uiState.update {
             it.copy(
                 tempPlanInput = plans
@@ -296,119 +300,25 @@ class PlansScreenViewModel(private val repo: Repository) : ViewModel() {
         }
     }
 
-    fun sendPlansToDatabase(plans: String) {
-        val selectedDate = _uiState.value.selectedPickerDate
-        val now = LocalDate.now()
-        val formattedDate = LocalDate.parse(selectedDate, DateTimeFormatter.ofPattern("dd_MM_yyyy"))
-
-        if (now.isAfter(formattedDate) || now.isEqual(formattedDate)) {
-            repo.savePlansToHistoryDatabase(selectedDate, plans)
-        }
-
-        val plan = hashMapOf(
-            "plans" to plans,
-        )
-
-        db.collection(_uiState.value.email)
-            .document("plans")
-            .collection("plans_collection")
-            .document(selectedDate)
-            .set(plan)
-            .addOnSuccessListener { planRef ->
-                Log.d("Plans Sync", "Plans added: $planRef")
-            }
-            .addOnFailureListener { e ->
-                Log.w("Plans Sync", "Error adding plans", e)
-            }
-    }
-
-    fun getPlanFromDatabase() {
-        db.collection(_uiState.value.email)
-            .document("plans")
-            .collection("plans_collection")
-            .document(_uiState.value.selectedPickerDate)
-            .get()
-            .addOnSuccessListener { plan ->
-                val plans = plan.get("plans")?.toString() ?: ""
-                Log.d("Plans Sync", "Plans found with ID: ${plan.id}")
-
-                _uiState.update {
-                    it.copy(
-                        plansForSelectedDate = plans,
-                        havePlans = plans.isNotEmpty()
-                    )
-                }
-            }
-            .addOnFailureListener { e ->
-                Log.w("Plans Sync", "Error adding plans", e)
-            }
-    }
-
-    fun getPlansFromDatabase() {
-        val email = _uiState.value.email
-        if (email.isNotBlank() && email != "null" && isOnline()) {
-            db.collection(email)
-                .document("plans")
-                .collection("plans_collection")
-                .get()
-                .addOnSuccessListener { plans ->
-                    viewModelScope.launch {
-                        val storageDateFormatter = DateTimeFormatter.ofPattern("dd_MM_yyyy", Locale.getDefault())
-                        val result = withContext(Dispatchers.Default) {
-                            plans.map { plan ->
-                                Pair(
-                                    plan.get("plans").toString(),
-                                    plan.id
-                                )
-                            }.sortedBy { date ->
-                                try {
-                                    LocalDate.parse(date.second, storageDateFormatter)
-                                } catch (e: Exception) {
-                                    LocalDate.MIN
-                                }
-                            }
-                        }
-                        Log.d("Plans Sync", "Imported plans from DB")
-
-                        _uiState.update {
-                            it.copy(
-                                days = result
-                            )
-                        }
-                        repo.saveDaysList(result.toMutableList())
-                    }
-                }
-                .addOnFailureListener { e ->
-                    Log.w("Plans Sync", "Error adding plans", e)
-                }
-        }
+    fun toggleSummaryPlanCompletion(date: String, index: Int, displayedPlans: String) {
+        toggleLine(date, index, displayedPlans)
     }
 
     fun togglePlanCompletion(index: Int) {
-        val selectedDate = _uiState.value.selectedPickerDate
-        val currentPlans = _uiState.value.plansForSelectedDate
-        val prefix = _uiState.value.plansPrefix
+        toggleLine(_uiState.value.selectedPickerDate, index, "")
+    }
 
-        val lines = currentPlans.lines().toMutableList()
-        if (index in lines.indices) {
-            val line = lines[index]
-            if (line.contains("$prefix*")) {
-                lines[index] = line.replaceFirst("$prefix*", prefix)
-            } else if (line.contains(prefix)) {
-                lines[index] = line.replaceFirst(prefix, "$prefix*")
-            }
-
-            val newPlans = lines.joinToString("\n")
-            viewModelScope.launch {
-                repo.savePlansForDate(selectedDate, newPlans)
-
-                _uiState.update {
-                    it.copy(plansForSelectedDate = newPlans)
-                }
-
-                if (_uiState.value.isSignedIn && isOnline()) {
-                    sendPlansToDatabase(newPlans)
-                }
+    private fun toggleLine(date: String, index: Int, fallback: String) {
+        val owner = _uiState.value.email
+        if (owner != repo.accountChanged.value) return
+        viewModelScope.launch {
+            repo.mutatePlans(date, owner) { current ->
+                val lines = current.ifBlank { fallback }.lines().toMutableList()
+                val line = lines.getOrNull(index) ?: return@mutatePlans current
+                val modified = togglePlanLine(line, repo.getPlansPrefix())
+                if (modified == line) return@mutatePlans current
+                lines[index] = modified
+                lines.joinToString("\n")
             }
         }
     }

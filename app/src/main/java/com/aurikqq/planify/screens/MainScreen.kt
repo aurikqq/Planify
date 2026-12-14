@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
@@ -50,14 +51,17 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLocale
 import androidx.compose.ui.res.painterResource
@@ -67,7 +71,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.viewmodel.compose.viewModel
-import coil.compose.AsyncImage
 import com.aurikqq.planify.CHANGELOG
 import com.aurikqq.planify.HISTORY_SCREEN
 import com.aurikqq.planify.NOTES_SCREEN
@@ -127,7 +130,7 @@ fun MainScreen(
         selectableDates = object : SelectableDates {
             override fun isSelectableDate(utcTimeMillis: Long): Boolean {
                 val selectedDate = Instant.ofEpochMilli(utcTimeMillis)
-                    .atZone(ZoneId.systemDefault())
+                    .atZone(java.time.ZoneOffset.UTC)
                     .toLocalDate()
                 val today = LocalDate.now()
 
@@ -143,30 +146,8 @@ fun MainScreen(
 
     val app = context.applicationContext as PlanifyApp
     val repository = app.repository
-    val notesViewModel: NotesScreenViewModel = viewModel(
-        factory = NotesScreenViewModelFactory(repository)
-    )
-    val historyViewModel: HistoryScreenViewModel = viewModel(
-        factory = HistoryScreenViewModelFactory(repository)
-    )
-
-    LaunchedEffect(uiState.isSignedIn) {
-        if (uiState.isSignedIn) {
-            repository.observeConnectivity().collect { isOnline ->
-                if (isOnline) {
-                    viewModel.getPlansFromDatabase()
-                    notesViewModel.getNotesFromDatabase()
-                    historyViewModel.getPlansFromDatabase()
-                } else {
-                    Toast.makeText(context, context.getString(R.string.toast_sync_failed_no_internet), Toast.LENGTH_LONG).show()
-                }
-            }
-        }
-    }
-
-
-    LaunchedEffect(uiState.isUpdatePopupShown) {
-        if (!uiState.isUpdatePopupShown) {
+    LaunchedEffect(uiState.loaded, uiState.isUpdatePopupShown) {
+        if (uiState.loaded && !uiState.isUpdatePopupShown) {
             showUpdateDialog = true
         }
     }
@@ -184,22 +165,10 @@ fun MainScreen(
         }
     }
 
-    LaunchedEffect(Unit) {
-        for (day in uiState.days) {
-            val format = DateTimeFormatter.ofPattern("dd_MM_yyyy", Locale.getDefault())
-            val itemDate = LocalDate.parse(day.second, format)
-            val currentDate = LocalDate.now()
-
-            if (currentDate.isAfter(itemDate)) {
-                viewModel.removeDay(day)
-            }
-        }
-    }
-
     if (uiState.isDatePickerShown) {
         val selectedDate = datePickerState.selectedDateMillis?.let {
             Instant.ofEpochMilli(it)
-                .atZone(ZoneId.systemDefault())
+                .atZone(java.time.ZoneOffset.UTC)
                 .toLocalDate()
         }
         DatePickerDialog(
@@ -213,7 +182,7 @@ fun MainScreen(
                     onClick = {
                         datePickerState.selectedDateMillis?.let { millis ->
                             val date = Instant.ofEpochMilli(millis)
-                                .atZone(ZoneId.systemDefault())
+                                .atZone(java.time.ZoneOffset.UTC)
                                 .toLocalDate()
 
                             val dayDate = date.format(
@@ -399,11 +368,22 @@ fun DrawerContent(
     drawerState: DrawerState,
     scope: CoroutineScope
 ) {
+    var drawerWidth by remember { mutableIntStateOf(0) }
+    val visible by remember(drawerState) {
+        derivedStateOf {
+            drawerState.currentValue != androidx.compose.material3.DrawerValue.Closed ||
+                drawerState.targetValue != androidx.compose.material3.DrawerValue.Closed ||
+                (drawerWidth > 0 && drawerState.currentOffset > -drawerWidth + 1f)
+        }
+    }
     Column(modifier = Modifier
         .fillMaxHeight()
         .background(MaterialTheme.colorScheme.surface)
+        .onSizeChanged { drawerWidth = it.width }
         .systemBarsPadding()
+        .width(272.dp)
     ) {
+        if (!visible) return@Column
         Row (
             verticalAlignment = Alignment.Bottom,
             horizontalArrangement = Arrangement.Start,
@@ -525,12 +505,6 @@ fun UpdateDialog(onClickOrDismiss: () -> Unit) {
                 item {
                     Text(CHANGELOG)
                 }
-                item {
-                    AsyncImage(
-                        model = "https://i.pinimg.com/736x/ca/46/12/ca46127431b2f18d43022920a7ab9b49.jpg",
-                        contentDescription = null
-                    )
-                }
             }
         },
         confirmButton = {
@@ -542,14 +516,17 @@ fun UpdateDialog(onClickOrDismiss: () -> Unit) {
 }
 
 @Composable
-fun UpdateLabel(viewModel: PlansScreenViewModel) {
+fun UpdateLabel() {
     val context = LocalContext.current
+    val updateDownloadedMessage = stringResource(R.string.toast_update_downloaded)
     var isUpdateAvailable by rememberSaveable { mutableStateOf(false) }
-    var isDownloading by rememberSaveable { mutableStateOf(false) }
-    var dlProgress by rememberSaveable { mutableIntStateOf(0) }
-    var apk by rememberSaveable { mutableStateOf<File?>(null) }
+    val updateScope = rememberCoroutineScope()
+    var isDownloading by remember { mutableStateOf(false) }
+    var dlProgress by remember { mutableIntStateOf(0) }
+    var apk by remember { mutableStateOf<File?>(null) }
 
     LaunchedEffect(Unit) {
+        kotlinx.coroutines.delay(800)
         isUpdateAvailable = checkUpdates(context)
     }
 
@@ -559,18 +536,28 @@ fun UpdateLabel(viewModel: PlansScreenViewModel) {
                 onClick = {
                     if (dlProgress < 100f && !isDownloading) {
                         isDownloading = true
-                        CoroutineScope(Dispatchers.IO).launch {
-                            apk = downloadApk(context) { dlProgress = it.toInt() }
-                            withContext(Dispatchers.Main) {
-                                isDownloading = false
-                                Toast.makeText(context, context.getString(R.string.toast_update_downloaded), Toast.LENGTH_LONG)
-                                    .show()
+                        updateScope.launch {
+                            try {
+                                val downloaded = downloadApk(context) { dlProgress = it.toInt() }
+                                withContext(Dispatchers.Main) {
+                                    apk = downloaded
+                                    dlProgress = 100
+                                    isDownloading = false
+                                    Toast.makeText(context, updateDownloadedMessage, Toast.LENGTH_LONG).show()
+                                }
+                            } catch (e: kotlinx.coroutines.CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                withContext(Dispatchers.Main) {
+                                    dlProgress = 0
+                                    isDownloading = false
+                                    Toast.makeText(context, if (e is com.aurikqq.planify.IncompatibleUpdateException)
+                                        R.string.updater_incompatible else R.string.updater_fail, Toast.LENGTH_LONG).show()
+                                }
                             }
                         }
                     } else if (dlProgress >= 100f && !isDownloading) {
-                        if (installApk(context, apk)) {
-                            viewModel.updatePopupShown(false)
-                        }
+                        installApk(context, apk)
                     }
                 },
                 shape = RoundedCornerShape(16.dp),

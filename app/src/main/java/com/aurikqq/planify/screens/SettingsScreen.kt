@@ -67,6 +67,7 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
@@ -94,12 +95,12 @@ import androidx.credentials.CredentialManager
 import androidx.credentials.CustomCredential
 import androidx.credentials.GetCredentialRequest
 import androidx.credentials.exceptions.GetCredentialCancellationException
-import androidx.credentials.exceptions.GetCredentialCustomException
 import androidx.credentials.exceptions.GetCredentialException
 import androidx.credentials.exceptions.NoCredentialException
-import coil.compose.AsyncImage
 import com.aurikqq.planify.AlarmScheduler
 import com.aurikqq.planify.CHANGELOG
+import com.aurikqq.planify.MAX_PLANS_NOTIFICATION_HOURS
+import com.aurikqq.planify.ScreenTopBar
 import com.aurikqq.planify.R
 import com.aurikqq.planify.components.AnimatedButton
 import com.aurikqq.planify.components.AnimatedElevatedButton
@@ -108,7 +109,9 @@ import com.aurikqq.planify.components.PlansUnit
 import com.aurikqq.planify.isTablet
 import com.aurikqq.planify.ui.theme.PlanifyTheme
 import com.aurikqq.planify.viewmodels.SettingsScreenViewModel
-import com.google.android.libraries.identity.googleid.GetGoogleIdOption
+import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.GoogleAuthProvider
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
 import com.google.android.libraries.identity.googleid.GoogleIdTokenParsingException
 import kotlinx.coroutines.delay
@@ -138,6 +141,9 @@ fun SettingsScreen(viewModel: SettingsScreenViewModel) {
     var isChangelogShown by remember { mutableStateOf(false) }
     var isThemeModalSheetShown by remember { mutableStateOf(false) }
     var isSignInBottomSheetShown by remember { mutableStateOf(false) }
+    var confirmLogout by remember { mutableStateOf(false) }
+    val syncConflicts by viewModel.syncConflicts.collectAsState()
+    var showSyncConflicts by remember { mutableStateOf(false) }
     var isSyncAlertModalShown by remember { mutableStateOf(false) }
     var isPrefixInputShown by remember { mutableStateOf(false) }
     var isPrefixInfoBottomSheetShown by remember { mutableStateOf(false) }
@@ -145,6 +151,37 @@ fun SettingsScreen(viewModel: SettingsScreenViewModel) {
     var tempPlansNotificationsEnabled by remember(uiState.plansNotificationsEnabled) { mutableStateOf(uiState.plansNotificationsEnabled) }
     var tempPlansNotificationsCooldown by remember(uiState.plansNotificationsCooldown) { mutableFloatStateOf(uiState.plansNotificationsCooldown) }
     var tempResetNotificationsEnabled by remember(uiState.resetNotificationsEnabled) { mutableStateOf(uiState.resetNotificationsEnabled) }
+
+    if (confirmLogout && uiState.isSignedIn) {
+        AlertDialog(
+            onDismissRequest = { confirmLogout = false },
+            title = { Text(stringResource(R.string.logout_confirm_title)) },
+            text = { Text(stringResource(R.string.logout_confirm_text)) },
+            confirmButton = { TextButton(onClick = {
+                confirmLogout = false
+                viewModel.logOut()
+            }) { Text(stringResource(R.string.button_log_out)) } },
+            dismissButton = { TextButton(onClick = { confirmLogout = false }) {
+                Text(stringResource(R.string.button_cancel))
+            } }
+        )
+    }
+
+    if (showSyncConflicts && uiState.isSignedIn && syncConflicts > 0) {
+        AlertDialog(
+            onDismissRequest = { showSyncConflicts = false },
+            title = { Text(stringResource(R.string.sync_conflict_title)) },
+            text = { Text(stringResource(R.string.sync_conflict_description)) },
+            confirmButton = { TextButton(onClick = {
+                showSyncConflicts = false
+                viewModel.resolveCloudConflicts(true)
+            }) { Text(stringResource(R.string.sync_conflict_keep_local)) } },
+            dismissButton = { TextButton(onClick = {
+                showSyncConflicts = false
+                viewModel.resolveCloudConflicts(false)
+            }) { Text(stringResource(R.string.sync_conflict_use_cloud)) } }
+        )
+    }
 
     Scaffold(topBar = { SettingsTopBar() }) { innerPadding ->
         if (isChangelogShown) {
@@ -157,12 +194,6 @@ fun SettingsScreen(viewModel: SettingsScreenViewModel) {
                 LazyColumn {
                     item {
                         Text(CHANGELOG)
-                    }
-                    item {
-                        AsyncImage(
-                            model = "https://i.pinimg.com/736x/ca/46/12/ca46127431b2f18d43022920a7ab9b49.jpg",
-                            contentDescription = null
-                        )
                     } }
                 },
                 confirmButton = {
@@ -178,7 +209,7 @@ fun SettingsScreen(viewModel: SettingsScreenViewModel) {
         }
 
         if (isSignInBottomSheetShown) {
-            SignInBottomSheet(viewModel, "714660007842-dkrp22efm0qaek80jtr0lnokg5vtajv1.apps.googleusercontent.com")
+            SignInBottomSheet(viewModel, stringResource(R.string.default_web_client_id)) { isSignInBottomSheetShown = false }
         }
 
         if (isSyncAlertModalShown) {
@@ -207,20 +238,39 @@ fun SettingsScreen(viewModel: SettingsScreenViewModel) {
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
+                .padding(top = innerPadding.calculateTopPadding())
                 .background(MaterialTheme.colorScheme.background),
             contentPadding = PaddingValues(
-                    top = innerPadding.calculateTopPadding(),
                     start = if (isTablet(context)) 64.dp else 0.dp,
                     end = if (isTablet(context)) 64.dp else 0.dp,
                     bottom = if (isTablet(context)) 0.dp else 80.dp)
         ) {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-                item {
-                    if (!uiState.isSignedIn) {
-                        SignInOffer { isSyncAlertModalShown = true }
-                    } else {
-                        AccountInfo(uiState, viewModel)
+            item("account") {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary),
+                    modifier = Modifier.fillMaxWidth().padding(16.dp)
+                ) {
+                    AnimatedContent(
+                        targetState = uiState.email.takeIf { uiState.isSignedIn },
+                        contentKey = { it != null },
+                        transitionSpec = {
+                            fadeIn(tween(180, delayMillis = 70)) togetherWith fadeOut(tween(120))
+                        },
+                        label = "accountCard"
+                    ) { email ->
+                        if (email == null) {
+                            SignInOffer(enabled = !uiState.isSignedIn) { isSyncAlertModalShown = true }
+                        } else {
+                            AccountInfo(email, enabled = uiState.isSignedIn) { confirmLogout = true }
+                        }
                     }
+                }
+            }
+
+            if (uiState.isSignedIn && syncConflicts > 0) item("syncConflicts") {
+                TextButton(onClick = { showSyncConflicts = true }, modifier = Modifier.padding(horizontal = 16.dp)) {
+                    Text(stringResource(R.string.sync_conflict_title))
                 }
             }
 
@@ -268,7 +318,7 @@ fun SettingsScreen(viewModel: SettingsScreenViewModel) {
                                             //createNotificationChannel(context)
                                             AlarmScheduler.scheduleRepeatingAlarm(context)
                                         },
-                                        valueRange = 1f..23f,
+                                        valueRange = 1f..MAX_PLANS_NOTIFICATION_HOURS,
                                         modifier = Modifier.height(24.dp)
                                     )
                                 }
@@ -305,6 +355,7 @@ fun SettingsScreen(viewModel: SettingsScreenViewModel) {
                 SettingsCategory(stringResource(R.string.settings_category_behavior)) {
                     ListItem(
                         headlineContent = { Text(stringResource(R.string.setting_notes_button_placement)) },
+                        supportingContent = { Text(stringResource(R.string.setting_notes_button_placement_desc)) },
                         trailingContent = {
                             Switch(
                                 checked = uiState.isNotesButtonAtEnd,
@@ -495,50 +546,43 @@ fun RollingNumberText(targetValue: Int) {
 }
 
 @Composable
-fun SignInOffer(onClick: () -> Unit) {
-    Surface(
-        shape = RoundedCornerShape(12.dp),
-        //tonalElevation = if (isSystemInDarkTheme()) 1.dp else 0.dp,
-        //shadowElevation = 12.dp,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary),
-        modifier = Modifier.padding(16.dp)
-    ) {
-        Column(modifier = Modifier.padding(top = 16.dp)) {
+private fun SignInOffer(enabled: Boolean, onClick: () -> Unit) {
+    Column(modifier = Modifier.padding(top = 16.dp)) {
+        Text(
+            stringResource(R.string.google_sync_title),
+            style = MaterialTheme.typography.titleMedium,
+            color = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.padding(horizontal = 16.dp)
+        )
+
+        Column(modifier = Modifier.padding(16.dp)) {
             Text(
-                stringResource(R.string.google_sync_title),
-                style = MaterialTheme.typography.titleMedium,
-                color = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.padding(horizontal = 16.dp)
+                stringResource(R.string.google_sync_desc)
             )
 
-            Column(modifier = Modifier.padding(16.dp)) {
-                Text(
-                    stringResource(R.string.google_sync_desc)
-                )
+            Spacer(Modifier.size(24.dp))
 
-                Spacer(Modifier.size(24.dp))
-
-                Box(Modifier.padding(bottom = 8.dp)) {
-                    AnimatedButton(
-                        onClick = onClick,
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                        shape = RoundedCornerShape(18.dp),
-                        containerColor = Color(0xFFFFFFFF),
-                        contentColor = Color(0xFF1F1F1F),
-                        disabledContainerColor = Color(0xFFFFFFFF),
-                        disabledContentColor = Color(0xFF1F1F1F),
-                        modifier = Modifier
-                            .height(40.dp)
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Image(painter = painterResource(R.drawable.g_logo), null)
-                            Spacer(Modifier.size(10.dp))
-                            Text(
-                                stringResource(R.string.button_sign_in_google),
-                                fontFamily = FontFamily(Font(R.font.roboto_medium)),
-                                fontSize = 14.sp
-                            )
-                        }
+            Box(Modifier.padding(bottom = 8.dp)) {
+                AnimatedButton(
+                    onClick = onClick,
+                        enabled = enabled,
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                    shape = RoundedCornerShape(18.dp),
+                    containerColor = Color(0xFFFFFFFF),
+                    contentColor = Color(0xFF1F1F1F),
+                    disabledContainerColor = Color(0xFFFFFFFF),
+                    disabledContentColor = Color(0xFF1F1F1F),
+                    modifier = Modifier
+                        .height(40.dp)
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Image(painter = painterResource(R.drawable.g_logo), null)
+                        Spacer(Modifier.size(10.dp))
+                        Text(
+                            stringResource(R.string.button_sign_in_google),
+                            fontFamily = FontFamily(Font(R.font.roboto_medium)),
+                            fontSize = 14.sp
+                        )
                     }
                 }
             }
@@ -547,44 +591,36 @@ fun SignInOffer(onClick: () -> Unit) {
 }
 
 @Composable
-fun AccountInfo(uiState: SettingsScreenUiState, viewModel: SettingsScreenViewModel) {
-    Surface(
-        shape = RoundedCornerShape(12.dp),
-        //tonalElevation = if (isSystemInDarkTheme()) 1.dp else 0.dp,
-        //shadowElevation = 12.dp,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary),
-        modifier = Modifier.padding(16.dp)
-    ) {
-        Column(modifier = Modifier.padding(top = 16.dp)) {
-            Text(
-                stringResource(R.string.account_info_title),
-                style = MaterialTheme.typography.titleMedium,
-                color = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.padding(horizontal = 16.dp)
-            )
+private fun AccountInfo(email: String, enabled: Boolean, onLogout: () -> Unit) {
+    Column(modifier = Modifier.padding(top = 16.dp)) {
+        Text(
+            stringResource(R.string.account_info_title),
+            style = MaterialTheme.typography.titleMedium,
+            color = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.padding(horizontal = 16.dp)
+        )
 
-            Column(modifier = Modifier.padding(16.dp)) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceAround,
-                ) {
-                    Icon(
-                        Icons.Default.AccountCircle,
-                        null,
-                        modifier = Modifier.size(40.dp)
-                    )
-                    Spacer(Modifier.size(8.dp))
-                    Text(uiState.email, fontWeight = FontWeight.SemiBold)
-                }
+        Column(modifier = Modifier.padding(16.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceAround,
+            ) {
+                Icon(
+                    Icons.Default.AccountCircle,
+                    null,
+                    modifier = Modifier.size(40.dp)
+                )
+                Spacer(Modifier.size(8.dp))
+                Text(email, fontWeight = FontWeight.SemiBold)
+            }
 
-                Spacer(Modifier.size(12.dp))
-                Text(stringResource(R.string.account_info_desc))
-                Spacer(Modifier.size(12.dp))
+            Spacer(Modifier.size(12.dp))
+            Text(stringResource(R.string.account_info_desc))
+            Spacer(Modifier.size(12.dp))
 
-                Box(contentAlignment = Alignment.CenterEnd, modifier = Modifier.fillMaxWidth()) {
-                    AnimatedTextButton(onClick = { viewModel.logOut() }) {
-                        Text(stringResource(R.string.button_log_out))
-                    }
+            Box(contentAlignment = Alignment.CenterEnd, modifier = Modifier.fillMaxWidth()) {
+                AnimatedTextButton(onClick = onLogout, enabled = enabled) {
+                    Text(stringResource(R.string.button_log_out))
                 }
             }
         }
@@ -741,7 +777,7 @@ fun PrefixInputModal(currentPrefix: String, onClick: (String) -> Unit, onDismiss
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.prefix_dialog_title)) },
         text = { OutlinedTextField(value = tempPrefix, onValueChange = { tempPrefix = it }) },
-        confirmButton = { AnimatedElevatedButton(onClick = { onClick(tempPrefix) }) { Text(stringResource(R.string.button_save)) } },
+        confirmButton = { AnimatedElevatedButton(onClick = { onClick(tempPrefix) }, enabled = tempPrefix.isNotBlank()) { Text(stringResource(R.string.button_save)) } },
         dismissButton = { AnimatedTextButton(onClick = onDismiss) { Text(stringResource(R.string.button_cancel)) } }
     )
 }
@@ -811,11 +847,7 @@ fun PrefixInfoBottomSheet(prefix: String, onDismiss: () -> Unit) {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsTopBar() {
-    TopAppBar(
-        title = { Text(stringResource(R.string.label_settings)) },
-        windowInsets = WindowInsets(0,0, 0, 0),
-        modifier = Modifier.padding(start = if (isTablet()) 64.dp else 0.dp)
-    )
+    ScreenTopBar(stringResource(R.string.label_settings))
 }
 
 @Composable
@@ -853,15 +885,12 @@ private fun SettingsCategory(titleText: String, isElevated: Boolean = true, cont
     }
 }
 
-@RequiresApi(Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
 @Composable
-fun SignInBottomSheet(viewModel: SettingsScreenViewModel, webClientId: String) {
+fun SignInBottomSheet(viewModel: SettingsScreenViewModel, webClientId: String, onFinished: () -> Unit) {
     val context = LocalContext.current
 
     LaunchedEffect(Unit) {
-        val googleIdOption = GetGoogleIdOption.Builder()
-            .setFilterByAuthorizedAccounts(false)
-            .setServerClientId(webClientId)
+        val googleIdOption = GetSignInWithGoogleOption.Builder(webClientId)
             .setNonce(generateSecureRandomNonce())
             .build()
 
@@ -870,10 +899,10 @@ fun SignInBottomSheet(viewModel: SettingsScreenViewModel, webClientId: String) {
             .build()
 
         signIn(viewModel, request, context)
+        onFinished()
     }
 }
 
-@RequiresApi(Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
 suspend fun signIn(viewModel: SettingsScreenViewModel,request: GetCredentialRequest, context: Context): Exception? {
     val credentialManager = CredentialManager.create(context)
     val failureMessage = "Unable to sign in"
@@ -891,32 +920,45 @@ suspend fun signIn(viewModel: SettingsScreenViewModel,request: GetCredentialRequ
         if (credential is CustomCredential &&
             credential.type == GoogleIdTokenCredential.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL
         ) {
-            val email = GoogleIdTokenCredential.createFrom(credential.data).id
-
-            viewModel.logIn(email)
+            val googleCredential = GoogleIdTokenCredential.createFrom(credential.data)
+            val firebaseCredential = GoogleAuthProvider.getCredential(googleCredential.idToken, null)
+            FirebaseAuth.getInstance().signInWithCredential(firebaseCredential)
+                .addOnSuccessListener { result ->
+                    val email = result.user?.email
+                    if (!email.isNullOrBlank()) {
+                        viewModel.logIn(email)
+                        Toast.makeText(context, context.getString(R.string.toast_sign_in_success), Toast.LENGTH_SHORT).show()
+                    } else {
+                        FirebaseAuth.getInstance().signOut()
+                        Toast.makeText(context, context.getString(R.string.toast_sign_in_failed), Toast.LENGTH_SHORT).show()
+                    }
+                }
+                .addOnFailureListener { error ->
+                    Log.e(TAG, "Firebase sign in failed", error)
+                    Toast.makeText(context, context.getString(R.string.toast_sign_in_failed), Toast.LENGTH_SHORT).show()
+                }
+        } else {
+            Toast.makeText(context, context.getString(R.string.toast_sign_in_failed), Toast.LENGTH_SHORT).show()
         }
-
-        Toast.makeText(context, context.getString(R.string.toast_sign_in_success), Toast.LENGTH_SHORT).show()
-        Log.i(TAG, "Sign in successful!")
-    } catch (e: GetCredentialException) {
-        Toast.makeText(context, context.getString(R.string.toast_sign_in_failed), Toast.LENGTH_SHORT).show()
-        Log.e(TAG, "$failureMessage: Failure getting credentials", e)
-
-    } catch (e: GoogleIdTokenParsingException) {
-        Toast.makeText(context, context.getString(R.string.toast_sign_in_failed), Toast.LENGTH_SHORT).show()
-        Log.e(TAG, "$failureMessage: Issue with parsing received GoogleIdToken", e)
-
+    } catch (e: GetCredentialCancellationException) {
+        Log.w(TAG, "Sign-in was cancelled or could not be authorized", e)
+        val message = if (e.message?.contains("Account reauth failed", ignoreCase = true) == true) {
+            R.string.toast_sign_in_reauth_failed
+        } else R.string.toast_sign_in_cancelled
+        Toast.makeText(context, message, Toast.LENGTH_LONG).show()
+        return e
     } catch (e: NoCredentialException) {
         Toast.makeText(context, context.getString(R.string.toast_sign_in_failed), Toast.LENGTH_SHORT).show()
         Log.e(TAG, "$failureMessage: No credentials found", e)
         return e
-
-    } catch (e: GetCredentialCustomException) {
+    } catch (e: GetCredentialException) {
         Toast.makeText(context, context.getString(R.string.toast_sign_in_failed), Toast.LENGTH_SHORT).show()
-        Log.e(TAG, "$failureMessage: Issue with custom credential request", e)
-
-    } catch (e: GetCredentialCancellationException) {
-        Log.e(TAG, "$failureMessage: Sign-in was cancelled", e)
+        Log.e(TAG, "$failureMessage: Failure getting credentials", e)
+        return e
+    } catch (e: GoogleIdTokenParsingException) {
+        Toast.makeText(context, context.getString(R.string.toast_sign_in_failed), Toast.LENGTH_SHORT).show()
+        Log.e(TAG, "$failureMessage: Issue with parsing received GoogleIdToken", e)
+        return e
     }
     return e
 }

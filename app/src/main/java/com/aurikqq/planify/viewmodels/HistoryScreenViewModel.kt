@@ -6,8 +6,6 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.aurikqq.planify.Repository
 import com.aurikqq.planify.screens.HistoryScreenUiState
-import com.google.firebase.Firebase
-import com.google.firebase.firestore.firestore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -35,171 +33,45 @@ class HistoryScreenViewModel(private val repo: Repository) : ViewModel() {
     private val _uiState = MutableStateFlow(HistoryScreenUiState())
     val uiState: StateFlow<HistoryScreenUiState> = _uiState.asStateFlow()
 
-    val db = Firebase.firestore
 
     init {
-        loadInitialData()
         observeRepositoryChanges()
     }
 
     private fun observeRepositoryChanges() {
         viewModelScope.launch {
-            repo.plansUpdatedFlow.collect {
-                val storageDateFormatter = DateTimeFormatter.ofPattern("dd_MM_yyyy", Locale.getDefault())
-                val plansList = withContext(Dispatchers.IO) { repo.getPlansList() }
-                val sortedList = withContext(Dispatchers.Default) {
-                    plansList.sortedByDescending { pair ->
-                        try {
-                            val rawDate = repo.reformatHistoryDate(pair.second)
-                            LocalDate.parse(rawDate, storageDateFormatter)
-                        } catch (e: Exception) {
-                            LocalDate.MIN
-                        }
-                    }.toMutableList()
+            repo.historyUpdatedFlow.collect {
+                val owner = repo.accountChanged.value
+                val sorted = withContext(Dispatchers.IO) {
+                    val format = DateTimeFormatter.ofPattern("dd_MM_uuuu", Locale.ROOT)
+                    repo.getPlansList().map { row ->
+                        val date = runCatching { LocalDate.parse(row.second.substringBefore('#'), format) }
+                            .getOrDefault(LocalDate.MIN)
+                        date to row
+                    }.sortedByDescending { it.first }.map { it.second }.toMutableList()
                 }
-
-                _uiState.update {
-                    it.copy(
-                        plansPrefix = repo.getPlansPrefix(),
-                        plansList = sortedList
-                    )
-                }
-            }
-        }
-    }
-
-    private fun loadInitialData() {
-        viewModelScope.launch {
-            val storageDateFormatter = DateTimeFormatter.ofPattern("dd_MM_yyyy", Locale.getDefault())
-            val plansList = withContext(Dispatchers.IO) { repo.getPlansList() }
-            val sortedList = withContext(Dispatchers.Default) {
-                plansList.sortedByDescending { pair ->
-                    try {
-                        val rawDate = repo.reformatHistoryDate(pair.second)
-                        LocalDate.parse(rawDate, storageDateFormatter)
-                    } catch (e: Exception) {
-                        LocalDate.MIN
-                    }
-                }.toMutableList()
-            }
-
-            _uiState.update {
-                it.copy (
-                    plansList = sortedList,
-                    email = repo.getEmail(),
+                if (owner != repo.accountChanged.value) return@collect
+                _uiState.value = HistoryScreenUiState(
+                    loaded = true,
+                    plansPrefix = repo.getPlansPrefix(),
                     isSignedIn = repo.getIsSignedIn(),
-                    plansPrefix = repo.getPlansPrefix()
+                    email = owner,
+                    plansList = sorted
                 )
             }
         }
     }
 
-    fun removeFromHistory(date: String) {
-        viewModelScope.launch {
-            repo.removeFromHistory(date)
-            val storageDateFormatter = DateTimeFormatter.ofPattern("dd_MM_yyyy", Locale.getDefault())
-            val plansList = withContext(Dispatchers.IO) { repo.getPlansList() }
-            val sortedList = withContext(Dispatchers.Default) {
-                plansList.sortedByDescending { pair ->
-                    try {
-                        val rawDate = repo.reformatHistoryDate(pair.second)
-                        LocalDate.parse(rawDate, storageDateFormatter)
-                    } catch (e: Exception) {
-                        LocalDate.MIN
-                    }
-                }.toMutableList()
-            }
-
-            _uiState.update {
-                it.copy (
-                    plansList = sortedList
-                )
-            }
-
-            if (_uiState.value.isSignedIn && isOnline()) {
-                getPlansFromDatabase()
-            }
-        }
-    }
-
-    fun getPlansFromDatabase() {
-        val email = _uiState.value.email
-        if (email.isNotBlank() && email != "null" && isOnline()) {
-            db.collection(email)
-                .document("history")
-                .collection("history_collection")
-                .get()
-                .addOnSuccessListener { plans ->
-                    viewModelScope.launch {
-                        val storageDateFormatter = DateTimeFormatter.ofPattern("dd_MM_yyyy", Locale.getDefault())
-                        val sortedPlans = withContext(Dispatchers.Default) {
-                            plans.sortedByDescending { doc ->
-                                try {
-                                    LocalDate.parse(doc.id, storageDateFormatter)
-                                } catch (e: Exception) {
-                                    LocalDate.MIN
-                                }
-                            }.mapNotNull { plan ->
-                                try {
-                                    Pair(plan.get("plans").toString(), repo.reformatDate(plan.id))
-                                } catch (e: Exception) {
-                                    null
-                                }
-                            }.toMutableList()
-                        }
-
-                        repo.setPlansList(sortedPlans)
-
-                        _uiState.update {
-                            it.copy(
-                                plansList = sortedPlans
-                            )
-                        }
-                    }
-                }
-                .addOnFailureListener { e ->
-                    Log.w("History Sync", "Error fetching history", e)
-                }
-        }
+    fun removeFromHistory(date: String, plans: String? = null) {
+        val owner = _uiState.value.email
+        if (owner != repo.accountChanged.value) return
+        viewModelScope.launch { repo.removeFromHistory(date, plans, owner) }
     }
 
     fun toggleHistoryPlanCompletion(formattedDate: String, index: Int) {
-        viewModelScope.launch {
-            val historyList = withContext(Dispatchers.IO) { repo.getPlansList().toMutableList() }
-            val historyIndex = historyList.indexOfFirst { it.second == formattedDate }
-
-            if (historyIndex != -1) {
-                val plans = historyList[historyIndex].first
-                val prefix = _uiState.value.plansPrefix
-                val lines = plans.lines().toMutableList()
-
-                if (index in lines.indices) {
-                    val line = lines[index]
-                    if (line.contains("$prefix*")) {
-                        lines[index] = line.replaceFirst("$prefix*", prefix)
-                    } else if (line.contains(prefix)) {
-                        lines[index] = line.replaceFirst(prefix, "$prefix*")
-                    }
-
-                    val newPlans = lines.joinToString("\n")
-                    historyList[historyIndex] = historyList[historyIndex].copy(first = newPlans)
-                    repo.setPlansList(historyList)
-
-                    _uiState.update {
-                        it.copy(plansList = historyList)
-                    }
-
-                    try {
-                        val rawDate = repo.reformatHistoryDate(formattedDate)
-                        if (_uiState.value.isSignedIn && isOnline()) {
-                            repo.savePlansToHistoryDatabase(rawDate, newPlans)
-                        }
-                    } catch (e: Exception) {
-                        Log.e("History", "Error reformating date for DB sync", e)
-                    }
-                }
-            }
-        }
+        val owner = _uiState.value.email
+        if (owner != repo.accountChanged.value) return
+        viewModelScope.launch { repo.toggleHistoryLine(formattedDate, index, owner) }
     }
 
     fun isOnline() : Boolean {

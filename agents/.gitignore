@@ -1,0 +1,9 @@
+/sdk/
+/tools/
+/gradle-home/
+/gradle-project-cache/
+/build-project/
+/android-user/
+/tmp/
+/*.zip
+/tests/*.jar

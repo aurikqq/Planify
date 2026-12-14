@@ -32,6 +32,8 @@ import java.util.Locale
 
 const val CHANNEL_ID = "planify_channel_id"
 
+private const val GENERATE_ACTIVITIES = "com.aurikqq.planify.GENERATE_ACTIVITIES"
+
 class TimeReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context?, intent: Intent?) {
         if (context == null) return
@@ -40,14 +42,28 @@ class TimeReceiver : BroadcastReceiver() {
             try {
                 val app = context.applicationContext as PlanifyApp
                 val repo = app.repository
+                if (intent?.action == GENERATE_ACTIVITIES) {
+                    if (repo.getActivities().any { it.hasSchedule }) {
+                        try { repo.addUpcomingActivities() }
+                        finally { AlarmScheduler.scheduleAlarm(context) }
+                    }
+                    return@launch
+                }
                 val currentDate = LocalDate.now().format(
                     DateTimeFormatter.ofPattern(
                         "dd_MM_yyyy", Locale.getDefault()
                     )
                 )
 
-                if (repo.havePlansForDate(currentDate)) {
-                    val plans = context.getString(R.string.notification_text) + "\n" + repo.getPlansForDate(currentDate)
+                createNotificationChannel(context)
+                val todayPlans = repo.getPlansForDate(currentDate)
+                val prefix = repo.getPlansPrefix()
+                val hasUnfinished = todayPlans.lines().any { line ->
+                    val text = line.trim()
+                    text.isNotEmpty() && (prefix.isEmpty() || !text.startsWith("$prefix*"))
+                }
+                if (repo.getPlansNotificationsEnabled() && repo.havePlansForDate(currentDate) && hasUnfinished) {
+                    val plans = context.getString(R.string.notification_text) + "\n" + todayPlans
 
                     val notificationTitles = listOf(
                         context.getString(R.string.notification_title_01),
@@ -56,6 +72,12 @@ class TimeReceiver : BroadcastReceiver() {
                     )
 
                     showPlansNotification(context, notificationTitles.random(), plans)
+                }
+                if (repo.getPlansNotificationsEnabled()) AlarmScheduler.scheduleRepeatingAlarm(context)
+            } catch (e: Exception) {
+                Log.w("PlanifyAlarms", "Could not process alarm", e)
+                if (intent?.action != GENERATE_ACTIVITIES &&
+                    (context.applicationContext as PlanifyApp).repository.getPlansNotificationsEnabled()) {
                     AlarmScheduler.scheduleRepeatingAlarm(context)
                 }
             } finally {
@@ -71,8 +93,10 @@ class BootReceiver : BroadcastReceiver() {
             val app = context.applicationContext as PlanifyApp
             val repo = app.repository
 
-            if (repo.getPlansNotificationsEnabled()) {
+            if (repo.getActivities().any { it.hasSchedule }) {
                 AlarmScheduler.scheduleAlarm(context)
+            }
+            if (repo.getPlansNotificationsEnabled()) {
                 AlarmScheduler.scheduleRepeatingAlarm(context)
             }
 
@@ -89,21 +113,14 @@ class ResetReceiver : BroadcastReceiver() {
         val pendingResult = goAsync()
         CoroutineScope(Dispatchers.IO).launch {
             try {
-                val sharedPreferences = context.getSharedPreferences(
-                    PREFERENCES_NAME,
-                    Context.MODE_PRIVATE
-                )
                 val app = context.applicationContext as PlanifyApp
                 val repo = app.repository
-                if (repo.getResetNotificationsEnabled() && repo.havePlansForDate("${LocalDate.now().dayOfMonth - 1}_${LocalDate.now().month}_${LocalDate.now().year}")) {
-                    showPlansResetNotification(context)
+                val yesterday = LocalDate.now().minusDays(1).format(DateTimeFormatter.ofPattern("dd_MM_yyyy", Locale.getDefault()))
+                if (repo.getResetNotificationsEnabled()) {
+                    createNotificationChannel(context)
+                    if (repo.havePlansForDate(yesterday)) showPlansResetNotification(context)
+                    AlarmScheduler.schedulePlansReset(context)
                 }
-
-                sharedPreferences.edit {
-                    remove(KEY_PLANS)
-                    putBoolean(KEY_HAVE_PLANS, false)
-                }
-                AlarmScheduler.cancelNotifications(context)
             }
             catch (e: Exception) {
                 Log.d("PlansReset", "Error: $e")
@@ -116,40 +133,55 @@ class ResetReceiver : BroadcastReceiver() {
 
 object AlarmScheduler {
     @SuppressLint("ScheduleExactAlarm")
+    private fun scheduleSafely(manager: AlarmManager, time: Long, operation: PendingIntent) {
+        try {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S || manager.canScheduleExactAlarms()) {
+                manager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, time, operation)
+                return
+            }
+        } catch (_: SecurityException) {
+            // Permission might change between the check and scheduling.
+        }
+        manager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, time, operation)
+    }
+
+    @SuppressLint("ScheduleExactAlarm")
     fun scheduleAlarm(context: Context) {
         val calendar = Calendar.getInstance().apply {
             timeInMillis = System.currentTimeMillis()
             set(Calendar.HOUR_OF_DAY, 2)
             set(Calendar.MINUTE, 0)
             set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
             if (before(Calendar.getInstance())) {
                 add(Calendar.DAY_OF_MONTH, 1)
             }
         }
 
-        val intent = Intent(context, TimeReceiver::class.java)
-        val pendingIntent = PendingIntent.getBroadcast(
-            context,
-            0,
-            intent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-
+        cancelActivityAlarm(context)
         val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
-        alarmManager.setExactAndAllowWhileIdle(
-            AlarmManager.RTC_WAKEUP,
-            calendar.timeInMillis,
-            pendingIntent
-        )
+        val intent = Intent(context, TimeReceiver::class.java).setAction(GENERATE_ACTIVITIES)
+        val pendingIntent = PendingIntent.getBroadcast(context, 0, intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+        scheduleSafely(alarmManager, calendar.timeInMillis, pendingIntent)
+    }
+
+    fun cancelActivityAlarm(context: Context) {
+        val manager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+        val legacy = Intent(context, TimeReceiver::class.java)
+        listOf(legacy, Intent(legacy).setAction(GENERATE_ACTIVITIES)).forEach { intent ->
+            PendingIntent.getBroadcast(context, 0, intent,
+                PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE)?.let { manager.cancel(it) }
+        }
     }
 
     @SuppressLint("ShortAlarm", "ScheduleExactAlarm")
     fun scheduleRepeatingAlarm(context: Context) {
         val sharedPreferences = context.getSharedPreferences(PREFERENCES_NAME, Context.MODE_PRIVATE)
         val cooldown = sharedPreferences.getFloat(PLANS_NOTIFICATIONS_COOLDOWN, 2f)
+            .coerceIn(1f, MAX_PLANS_NOTIFICATION_HOURS)
 
-        val interval = cooldown.toLong() * 60 * 60 * 1000L
-        println(interval)
+        val interval = (cooldown * 60 * 60 * 1000L).toLong()
         val intent = Intent(context, TimeReceiver::class.java)
         val pendingIntent = PendingIntent.getBroadcast(
             context,
@@ -159,11 +191,15 @@ object AlarmScheduler {
         )
 
         val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
-        alarmManager.setExactAndAllowWhileIdle(
-            AlarmManager.RTC_WAKEUP,
-            System.currentTimeMillis() + interval,
-            pendingIntent
-        )
+        scheduleSafely(alarmManager, System.currentTimeMillis() + interval, pendingIntent)
+    }
+
+    fun restoreMissingReminders(context: Context, repo: Repository) {
+        val flags = PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE
+        val reminders = PendingIntent.getBroadcast(context, 1, Intent(context, TimeReceiver::class.java), flags)
+        if (repo.getPlansNotificationsEnabled() && reminders == null) scheduleRepeatingAlarm(context)
+        val reset = PendingIntent.getBroadcast(context, 2, Intent(context, ResetReceiver::class.java), flags)
+        if (repo.getResetNotificationsEnabled() && reset == null) schedulePlansReset(context)
     }
 
     fun cancelNotifications(context: Context) {
@@ -178,6 +214,7 @@ object AlarmScheduler {
         )
 
         alarmManager.cancel(pendingIntent)
+        pendingIntent.cancel()
     }
 
     fun cancelResetNotifications(context: Context) {
@@ -186,12 +223,13 @@ object AlarmScheduler {
 
         val pendingIntent = PendingIntent.getBroadcast(
             context,
-            1,
+            2,
             intent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
         alarmManager.cancel(pendingIntent)
+        pendingIntent.cancel()
     }
 
     @SuppressLint("ScheduleExactAlarm")
@@ -201,6 +239,7 @@ object AlarmScheduler {
             set(Calendar.HOUR_OF_DAY, 2)
             set(Calendar.MINUTE, 0)
             set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
             if (before(Calendar.getInstance())) {
                 add(Calendar.DAY_OF_MONTH, 1)
             }
@@ -215,11 +254,7 @@ object AlarmScheduler {
         )
 
         val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
-        alarmManager.setExactAndAllowWhileIdle(
-            AlarmManager.RTC_WAKEUP,
-            calendar.timeInMillis,
-            pendingIntent
-        )
+        scheduleSafely(alarmManager, calendar.timeInMillis, pendingIntent)
     }
 }
 
@@ -258,6 +293,7 @@ fun showPlansNotification(
         //.setStyle(NotificationCompat.BigTextStyle().bigText(""))
 
     with(NotificationManagerCompat.from(context)) {
+        if (!areNotificationsEnabled()) return
         notify(1, builder.build())
     }
 }
@@ -304,6 +340,7 @@ fun showPlansResetNotification(context: Context) {
         //.setStyle(NotificationCompat.BigTextStyle().bigText(""))
 
     with(NotificationManagerCompat.from(context)) {
+        if (!areNotificationsEnabled()) return
         notify(2, builder.build())
     }
 }

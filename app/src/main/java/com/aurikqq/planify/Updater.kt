@@ -2,6 +2,13 @@ package com.aurikqq.planify
 
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageInfo
+import android.content.pm.PackageManager
+import android.os.Build
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import java.util.concurrent.TimeUnit
 import android.provider.Settings
 import android.util.Log
 import androidx.core.content.FileProvider
@@ -11,103 +18,175 @@ import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONObject
+import org.json.JSONArray
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
 import kotlin.math.round
 
-suspend fun getLatestVersion(): String? = withContext(Dispatchers.IO) {
-    val client = OkHttpClient()
+private val updateClient = OkHttpClient.Builder().callTimeout(2, TimeUnit.MINUTES).build()
+private val updateCheckLock = Mutex()
+private val lastVersionCheck = mutableMapOf<Boolean, Pair<Long, String>>()
+
+suspend fun getLatestVersion(includePrereleases: Boolean = false): String = updateCheckLock.withLock {
+    val now = android.os.SystemClock.elapsedRealtime()
+    lastVersionCheck[includePrereleases]?.let { (time, tag) ->
+        if (now - time < 5 * 60_000L) return@withLock tag
+    }
+    fetchLatestVersion(includePrereleases).also { lastVersionCheck[includePrereleases] = now to it }
+}
+
+private suspend fun fetchLatestVersion(includePrereleases: Boolean): String = withContext(Dispatchers.IO) {
+    val client = updateClient
+    if (includePrereleases) {
+        val releases = Request.Builder()
+            .url("https://api.github.com/repos/aurikqq/Planify/releases?per_page=30")
+            .build()
+        val newest = client.newCall(releases).execute().use { response ->
+            if (!response.isSuccessful) null else {
+                val list = JSONArray(response.body.string())
+                var best = "0.0.0"
+                for (index in 0 until list.length()) {
+                    val release = list.getJSONObject(index)
+                    if (release.optBoolean("draft")) continue
+                    val tag = release.optString("tag_name")
+                    val assets = release.optJSONArray("assets") ?: continue
+                    val hasApk = (0 until assets.length()).any {
+                        assets.getJSONObject(it).optString("name").endsWith(".apk", ignoreCase = true)
+                    }
+                    if (hasApk && isNewVersionAvailable(best, tag)) best = tag
+                }
+                best.takeUnless { it == "0.0.0" }
+            }
+        }
+        if (newest != null) return@withContext newest
+    }
     val request = Request.Builder()
         .url("https://api.github.com/repos/aurikqq/Planify/releases/latest")
         .build()
 
-    val response = client.newCall(request).execute()
-    val body = response.body.string()
+    client.newCall(request).execute().use { response ->
+        if (response.isSuccessful) return@withContext JSONObject(response.body.string()).getString("tag_name")
+        if (response.code != 403 && response.code != 429) throw IOException("Update request failed: ${response.code}")
+    }
 
-    val json = JSONObject(body)
-    json.getString("tag_name")
+    val fallback = Request.Builder()
+        .url("https://github.com/aurikqq/Planify/releases/latest")
+        .build()
+    client.newCall(fallback).execute().use { response ->
+        if (!response.isSuccessful) throw IOException("Update request failed: ${response.code}")
+        val path = response.request.url.pathSegments
+        if (response.request.url.host != "github.com" || path.size != 5 ||
+            path.take(4) != listOf("aurikqq", "Planify", "releases", "tag") || path[4].isBlank()
+        ) throw IOException("Latest release was not found")
+        path[4]
+    }
 }
 
 suspend fun downloadApk(context: Context, onProgress: (Float) -> Unit): File =
     withContext(Dispatchers.IO) {
-        val url = ("https://api.github.com/repos/aurikqq/Planify/releases/latest")
-        val client = OkHttpClient.Builder()
-            .followRedirects(true)
-            .followSslRedirects(true)
-            .build()
-        val request = Request.Builder()
-            .url(url)
-            .build()
-
-        val response = client.newCall(request).execute()
-        val body = response.body.string()
-
-        val json = JSONObject(body)
-        val assets = json.getJSONArray("assets")
-        if (assets.length() == 0) throw Exception("No assets found in release")
-
-        var assetId: Int?
-        var apkUrl: String? = null
-        for (i in 0 until assets.length()) {
-            val asset = assets.getJSONObject(i)
-            val name = asset.getString("name")
-            if (name.endsWith(".apk")) {
-                assetId = asset.getInt("id")
-                apkUrl = "https://api.github.com/repos/aurikqq/Planify/releases/assets/$assetId"
-                break
+        val tag = getLatestVersion(isPrereleaseVersion(getCurrentVersion(context).orEmpty()))
+        val api = okhttp3.HttpUrl.Builder().scheme("https").host("api.github.com")
+            .addPathSegments("repos/aurikqq/Planify/releases/tags").addPathSegment(tag).build()
+        val request = Request.Builder().url(api).build()
+        val candidates = updateClient.newCall(request).execute().use { response ->
+            when {
+                response.isSuccessful -> {
+                    val assets = JSONObject(response.body.string()).getJSONArray("assets")
+                    (0 until assets.length()).map { assets.getJSONObject(it) }.mapNotNull { asset ->
+                        val name = asset.getString("name")
+                        val url = asset.getString("browser_download_url")
+                        if (name.endsWith(".apk", ignoreCase = true) &&
+                            url.startsWith("https://github.com/aurikqq/Planify/releases/download/")) name to url else null
+                    }
+                }
+                response.code in listOf(403, 429) -> null
+                else -> throw IOException("Update request failed: ${response.code}")
             }
+        } ?: run {
+            val url = okhttp3.HttpUrl.Builder().scheme("https").host("github.com")
+                .addPathSegments("aurikqq/Planify/releases/expanded_assets").addPathSegment(tag).build()
+            val html = updateClient.newCall(Request.Builder().url(url).build()).execute().use { response ->
+                if (!response.isSuccessful) throw IOException("Release assets request failed: ${response.code}")
+                response.body.string()
+            }
+            Regex("""href="(/aurikqq/Planify/releases/download/[^"?#]+\.apk)"""")
+                .findAll(html).map {
+                    val path = it.groupValues[1]
+                    path.substringAfterLast('/') to "https://github.com$path"
+                }.toList()
         }
-        if (apkUrl == null) throw Exception("No APK asset found in release")
+        if (candidates.isEmpty()) throw IOException("No APK asset found in release")
 
-        val dlRequest = Request.Builder()
-            .url(apkUrl)
-            .header("Accept", "application/octet-stream")
-            .header("User-Agent", "PlanifyAutoUpdater")
-            .build()
-        val dlResponse = client.newCall(dlRequest).execute()
-        val dlBody = dlResponse.body
-
-        if (!dlResponse.isSuccessful) {
-            throw IOException("Failed to download APK: ${dlResponse.code} ${dlResponse.message} ${dlBody.string()}")
-        }
-
-        val totalBytes = dlBody.contentLength()
-        val isProgressAvailable = totalBytes > 0
-
-        Log.d("Updater", "Downloading from $apkUrl")
-        Log.d("Updater", "Response code: ${dlResponse.code}")
-
-        val apk = File(context.getExternalFilesDir(null), "update.apk")
-
-        var bytesLoaded = 0L
-        dlBody.byteStream().use { input ->
-            FileOutputStream(apk).use { output ->
-                val buffer = ByteArray(8 * 1024)
-                var bytes = input.read(buffer)
-
-                while (bytes >= 0) {
-                    output.write(buffer, 0, bytes)
-                    bytesLoaded += bytes
-                    if (isProgressAvailable) {
-                        val progress = bytesLoaded.toFloat() / totalBytes
-                        withContext(Dispatchers.Main) {
-                            onProgress(round(progress * 100))
-                        }
-                    }
-                    else {
-                        withContext(Dispatchers.Main) {
-                            onProgress(-1f)
-                        }
-                    }
-                    bytes = input.read(buffer)
+        val directory = context.getExternalFilesDir(null) ?: throw IOException("No update storage")
+        val temporary = File.createTempFile("planify-update-part-", ".apk", directory)
+        val apk = File(directory, "update.apk")
+        try {
+            val ordered = candidates.distinct().sortedBy { (name, _) ->
+                when {
+                    name == "planify.apk" -> 0
+                    name == "app-debug.apk" -> 1
+                    else -> 2
                 }
             }
+            for ((_, url) in ordered) {
+                val download = Request.Builder().url(url).build()
+                updateClient.newCall(download).execute().use { response ->
+                    if (!response.isSuccessful) throw IOException("APK download failed: ${response.code}")
+                    val total = response.body.contentLength()
+                    var bytesLoaded = 0L
+                    var lastProgress = Int.MIN_VALUE
+                    response.body.byteStream().use { input ->
+                        FileOutputStream(temporary).use { output ->
+                            val buffer = ByteArray(64 * 1024)
+                            while (true) {
+                                ensureActive()
+                                val count = input.read(buffer)
+                                if (count < 0) break
+                                output.write(buffer, 0, count)
+                                bytesLoaded += count
+                                val progress = if (total > 0L) (bytesLoaded * 100 / total).toInt().coerceIn(0, 99) else -1
+                                if (progress != lastProgress) {
+                                    lastProgress = progress
+                                    withContext(Dispatchers.Main) { onProgress(progress.toFloat()) }
+                                }
+                            }
+                        }
+                    }
+                    if (total > 0 && bytesLoaded != total) throw IOException("Incomplete APK")
+                }
+                if (isCompatibleUpdate(context, temporary)) {
+                    java.nio.file.Files.move(temporary.toPath(), apk.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+                    return@withContext apk
+                }
+            }
+            throw IncompatibleUpdateException()
+        } finally {
+            temporary.delete()
         }
-        apk
+    }
+
+class IncompatibleUpdateException : IOException("No release APK has the installed package and signing certificate")
+
+@Suppress("DEPRECATION")
+fun isCompatibleUpdate(context: Context, apk: File): Boolean {
+    if (!apk.isFile) return false
+    val manager = context.packageManager
+    val flags = if (Build.VERSION.SDK_INT >= 28) PackageManager.GET_SIGNING_CERTIFICATES else PackageManager.GET_SIGNATURES
+    val installed = manager.getPackageInfo(context.packageName, flags)
+    val candidate = manager.getPackageArchiveInfo(apk.absolutePath, flags) ?: return false
+    fun version(info: PackageInfo): Long =
+        if (Build.VERSION.SDK_INT >= 28) info.longVersionCode else info.versionCode.toLong()
+    fun signers(info: PackageInfo) =
+        if (Build.VERSION.SDK_INT >= 28) info.signingInfo?.apkContentsSigners.orEmpty().toSet()
+        else info.signatures.orEmpty().toSet()
+    val currentSigners = signers(installed)
+    return candidate.packageName == context.packageName && version(candidate) > version(installed) &&
+        currentSigners.isNotEmpty() && signers(candidate) == currentSigners
 }
 
 fun installApk(context: Context, apk: File?): Boolean {
+    if (apk == null || !isCompatibleUpdate(context, apk)) return false
     if (!context.packageManager.canRequestPackageInstalls()) {
         val intent = Intent(
             Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
@@ -119,7 +198,7 @@ fun installApk(context: Context, apk: File?): Boolean {
         return false
     }
 
-    val uri = FileProvider.getUriForFile(context, "${context.packageName}.provider", apk!!)
+    val uri = FileProvider.getUriForFile(context, "${context.packageName}.provider", apk)
     val intent = Intent(Intent.ACTION_VIEW).apply {
         setDataAndType(uri, "application/vnd.android.package-archive")
         flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION
@@ -128,17 +207,48 @@ fun installApk(context: Context, apk: File?): Boolean {
     return true
 }
 
-fun isNewVersionAvailable(currentVersion: String, latestVersion: String): Boolean {
-    val current = currentVersion.removePrefix("v").split(".").map { it.toInt() }
-    val latest = latestVersion.removePrefix("v").split(".").map { it.toInt() }
-    var isNewerVersionAvailable = false
+fun isPrereleaseVersion(version: String): Boolean = '-' in version.substringBefore('+')
 
-    for (i in 0 until minOf(current.size, latest.size)) {
-        if (latest[i] > current[i]) {
-            isNewerVersionAvailable = true
-        }
+private val compactPrerelease = Regex("(alpha|beta|rc)([0-9]+)", RegexOption.IGNORE_CASE)
+
+fun isNewVersionAvailable(currentVersion: String, latestVersion: String): Boolean {
+    fun parse(value: String): Pair<List<Int>, List<String>>? {
+        val normalized = value.removePrefix("v").substringBefore('+')
+        val main = normalized.substringBefore('-')
+        val numbers = main.split('.').map { it.toIntOrNull() ?: return null }
+        if (numbers.isEmpty() || numbers.any { it < 0 }) return null
+        val suffix = if ('-' in normalized) normalized.substringAfter('-')
+            .split('.').flatMap { identifier ->
+                val compact = compactPrerelease.matchEntire(identifier)
+                if (compact == null) listOf(identifier)
+                else listOf(compact.groupValues[1].lowercase(java.util.Locale.ROOT), compact.groupValues[2])
+            }
+        else emptyList()
+        if (suffix.any { it.isEmpty() || !it.all { c -> c.isLetterOrDigit() || c == '-' } }) return null
+        return numbers to suffix
     }
-    return isNewerVersionAvailable
+    val current = parse(currentVersion) ?: return false
+    val latest = parse(latestVersion) ?: return false
+    for (index in 0 until maxOf(current.first.size, latest.first.size)) {
+        val comparison = (latest.first.getOrElse(index) { 0 }).compareTo(current.first.getOrElse(index) { 0 })
+        if (comparison != 0) return comparison > 0
+    }
+    if (current.second.isEmpty()) return false
+    if (latest.second.isEmpty()) return true
+    for (index in 0 until minOf(current.second.size, latest.second.size)) {
+        val a = latest.second[index]
+        val b = current.second[index]
+        val an = a.takeIf { it.all { c -> c in '0'..'9' } }?.trimStart('0')?.ifEmpty { "0" }
+        val bn = b.takeIf { it.all { c -> c in '0'..'9' } }?.trimStart('0')?.ifEmpty { "0" }
+        val comparison = when {
+            an != null && bn != null -> an.length.compareTo(bn.length).takeIf { it != 0 } ?: an.compareTo(bn)
+            an != null -> -1
+            bn != null -> 1
+            else -> a.compareTo(b)
+        }
+        if (comparison != 0) return comparison > 0
+    }
+    return latest.second.size > current.second.size
 }
 
 fun getCurrentVersion(context: Context): String? {
