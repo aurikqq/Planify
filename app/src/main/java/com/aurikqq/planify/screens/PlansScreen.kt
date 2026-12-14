@@ -86,13 +86,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.draw.rotate
-import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.res.stringResource
@@ -118,6 +114,7 @@ import com.aurikqq.planify.components.cardCollapse
 import com.aurikqq.planify.components.cardExpand
 import com.aurikqq.planify.createNotificationChannel
 import com.aurikqq.planify.isTablet
+import com.aurikqq.planify.screenTitleUnderline
 import com.aurikqq.planify.viewmodels.PlansScreenViewModel
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
@@ -633,15 +630,7 @@ fun TopBar(
                     text = day,
                     fontSize = 18.sp,
                     fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier
-                        .drawBehind {
-                            drawRoundRect(
-                                color,
-                                topLeft = Offset(0f, size.height + 4.dp.toPx()),
-                                size = Size(size.width, 3.dp.toPx()),
-                                cornerRadius = CornerRadius(50f, 50f)
-                            )
-                        }
+                    modifier = Modifier.screenTitleUnderline(color)
                 )
             }
         }
@@ -651,15 +640,7 @@ fun TopBar(
                 fontSize = 18.sp,
                 fontWeight = FontWeight.SemiBold,
                 color = color,
-                modifier = Modifier
-                    .drawBehind {
-                        drawRoundRect(
-                            color,
-                            topLeft = Offset(0f, size.height + 4.dp.toPx()),
-                            size = Size(size.width, 3.dp.toPx()),
-                            cornerRadius = CornerRadius(50f, 50f)
-                        )
-                    }
+                modifier = Modifier.screenTitleUnderline(color)
             )
         }
 
