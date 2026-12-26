@@ -1,64 +1,94 @@
 # Planify
 
-Planify is a planning app for Android focusing on simplicity. Instead of a big task manager, it asks a single question every day — **what are your
-plans for today?** — then reminds you about them until you're done. Anything
-left unfinished is quietly left in a searchable history.
+Planify is an Android app for daily plans, activities, and notes, focusing on simplicity. Instead of a big task manager, it asks a single question every day — **what are your
+plans for today?** — then reminds you about them until you're done. Write everything on one page and Planify won't let you forget any detail of the day.
 
-## Key Features
+- **Kept it simple.** Open Planify and write what you want in single taps.
+- **Skip the retyping.** Plan your regular routine ahead and use an autocompletion.
+- **See what’s left.** Get reminders that show only unfinished tasks.
+- **Plan everywhere.** Sign in if you want to sync across other Android devices.
 
-#### Daily plans, not endless backlogs
-- Each day starts with a prompt to write down that day's plans as free-form text.
-- Plans can be turned into a checklist by prefixing lines with a marker (`--` by
-  default, customizable in Settings) — tap a line to check it off.
-- Plans can be added and edited throughout the day.
+Planify is built all around the idea of being as simple and quick as possible. Just open it and see your day stuff immediately, as well as edit anything in it. Other days, notes etc. are just a tap or a swipe away.
 
-#### Smart reminders
-- A local notification goes out shortly after you set your plans, and repeats on
-  a cooldown you control (default: every 2 hours) for as long as unfinished
-  plans remain.
-- At night, plans for the day automatically reset.
+[**Download APK**](https://github.com/aurikqq/Planify/releases) · Android 8.0+
 
-#### Plan ahead
-- A built-in date picker lets you queue up plans for future days, not just today.
-- A day-selector drawer/sidebar lists days you've prepared, so you can jump between them or remove ones you no longer need.
+## Features
 
-#### History
-- Every day's plans are automatically archived once they're finalized, so you can scroll back and see what you had planned (and finished) on past days. Each entry can be deleted individually.
+### Daily planning
 
-#### Notes
-- A separate space for freeform notes, independent of the daily
-  plans — for things that aren't tied to a specific day.
+Start a line with `--` to turn it into a task. Leave the prefix off for a comment.
 
-#### Account & sync
-- Optional Google Sign-In lets you sync
-  plans, notes, and history to the cloud across devices.
-- The app works fully offline/locally without signing in — sync is opt-in and
-  gracefully falls back when there's no connection.
+```text
+-- Pick up the birthday cake
+Bakery on Oak Street, open until 6 pm
+-- Wrap the gift
+```
 
-#### Self-updating
-- Updates can be downloaded and installed directly from within the app, with a
-  live download-progress indicator. A changelog dialog summarizes what's new after each update.
+Tap either task to mark it done. The bakery details stay visible as plain text. To plan ahead, open the days panel and add a future date.
 
-#### Personalization
-- Light/dark theme toggle.
-- Adjustable reminder frequency and independent toggles for plan reminders vs.
-  the end-of-day reset notification.
-- Custom checklist prefix/marker, with an in-app explainer showing how it works.
-- Adaptive layout: a bottom navigation bar on phones, a navigation rail on
-  tablets/large screens.
+### Recurring activities
 
-## Tech Stack
+Choose weekdays for activities you want added automatically, like swimming every Tuesday and Thursday. Leave the days blank to get a suggestion as you type without adding anything to your schedule.
 
-- **Language:** Kotlin
-- **UI:** Jetpack Compose + Material 3, edge-to-edge layout, adaptive
-  navigation
-- **Architecture:** MVVM (`ViewModel` + `StateFlow` per screen), a shared
-  `Repository` backed by `SharedPreferences` for local storage
-- **Cloud:** Firebase Firestore, Google Sign-In via
-  Credential Manager
-- **Scheduling:** `AlarmManager` exact alarms + `BroadcastReceiver`s for daily
-  reminders, resets, and boot-time rescheduling
+### Reminders
 
-## Localization
+Set how often Planify reminds you about unfinished tasks. You can set up or turn off daily reminders and end-of-day notifications separately.
 
-Ships with English and Russian languages.
+### History and summary
+
+Browse plans by date in **Summary**. Open **History** to look back at past days and see which tasks you completed.
+
+### Notes
+
+Keep ideas, reading lists, and other things you want to remember without assigning them to a date.
+
+### Cloud sync
+
+Sign in with Google to sync your plans, recurring activities, history, and notes across devices. If you already have plans on your device, you can compare them with your account data before deciding what to keep.
+
+### Personalization
+
+Change the task prefix in **Settings**, or switch between light and dark themes. Swipe between screens on your phone. On tablets, the days panel sits alongside your plans.
+
+## Interface
+
+Planify is built with Material 3 design system and some Material 3 Expressive UI elements. Everything is made to be smooth and polished and everything has animations. Also there is a big screen UI layout for tablets.
+
+## Installation
+
+1. Download the APK from [GitHub Releases](https://github.com/aurikqq/Planify/releases).
+2. Open the file on a device running Android 8.0 or later and follow the installation prompts.
+
+You can download updates directly in Planify.
+
+## Privacy and data
+
+Planify saves your records locally. You can use the app offline without a Google account. When you sign in, Planify uses Google's Cloud Firestore to sync your plans, activities, history, and notes.
+
+- **When signing in**, you can keep your local data, use your account data, or merge the two.
+- **When signing out**, you can keep a local copy of your account data, restore your previous offline records, or start fresh on this device. Your account data stays in the cloud.
+
+The app also includes Firebase Analytics. There's nothing personal it collects - [what exactly is collected?](https://support.google.com/analytics/answer/9234069)
+
+## Building from source
+
+<details>
+<summary>Android setup and debug build</summary>
+
+Planify uses Kotlin, Jetpack Compose, Material 3, Firebase Authentication, Cloud Firestore, and Android Credential Manager.
+
+1. Install JDK 21 and Android SDK Platform 37.
+2. Register `com.aurikqq.planify` in your Firebase project and save its configuration file as `app/google-services.json`.
+3. From the project root, run the Gradle wrapper.
+
+```sh
+./gradlew :app:assembleDebug
+```
+
+The debug APK is written to `app/build/outputs/apk/debug/app-debug.apk`.
+
+</details>
+
+## License
+
+Planify is licensed under the [GNU General Public License, version 3 (GPLv3)](https://www.gnu.org/licenses/gpl-3.0.html).
