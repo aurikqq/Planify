@@ -16,15 +16,7 @@ Planify is built all around the idea of being as simple and quick as possible. J
 
 ### Daily planning
 
-Start a line with `--` to turn it into a task. Leave the prefix off for a comment.
-
-```text
--- Pick up the birthday cake
-Bakery on Oak Street, open until 6 pm
--- Wrap the gift
-```
-
-Tap either task to mark it done. The bakery details stay visible as plain text. To plan ahead, open the days panel and add a future date.
+Start a line with a prefix to turn it into a task. Leave the prefix off for a comment. Tap either task to mark it done. To plan ahead, open the days panel and add a future date.
 
 ### Recurring activities
 
