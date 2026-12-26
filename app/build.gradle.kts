@@ -15,15 +15,15 @@ android {
         applicationId = "com.aurikqq.planify"
         minSdk = 26
         targetSdk = 36
-        versionCode = 4
-        versionName = "1.0.0-beta1"
+        versionCode = 7
+        versionName = "1.0.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
     buildTypes {
         release {
-            isMinifyEnabled = false
+            isMinifyEnabled = true
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"

@@ -42,21 +42,15 @@ class HistoryScreenViewModel(private val repo: Repository) : ViewModel() {
         viewModelScope.launch {
             repo.historyUpdatedFlow.collect {
                 val owner = repo.accountChanged.value
-                val sorted = withContext(Dispatchers.IO) {
-                    val format = DateTimeFormatter.ofPattern("dd_MM_uuuu", Locale.ROOT)
-                    repo.getPlansList().map { row ->
-                        val date = runCatching { LocalDate.parse(row.second.substringBefore('#'), format) }
-                            .getOrDefault(LocalDate.MIN)
-                        date to row
-                    }.sortedByDescending { it.first }.map { it.second }.toMutableList()
-                }
+                val history = repo.displayedHistory()
                 if (owner != repo.accountChanged.value) return@collect
                 _uiState.value = HistoryScreenUiState(
                     loaded = true,
                     plansPrefix = repo.getPlansPrefix(),
                     isSignedIn = repo.getIsSignedIn(),
                     email = owner,
-                    plansList = sorted
+                    plansList = history.rows,
+                    byDate = history.byDate
                 )
             }
         }

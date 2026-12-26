@@ -62,7 +62,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalContext
@@ -77,13 +77,17 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.aurikqq.planify.PREFERENCES_NAME
+import com.aurikqq.planify.EmptyListTopPadding
 import com.aurikqq.planify.R
 import com.aurikqq.planify.Repository
 import com.aurikqq.planify.components.AnimatedNoteActionButton
 import com.aurikqq.planify.components.AnimatedButton
 import com.aurikqq.planify.components.AnimatedElevatedButton
 import com.aurikqq.planify.components.AnimatedTonalButton
-import com.aurikqq.planify.components.PlansUnit
+import com.aurikqq.planify.CardLines
+import com.aurikqq.planify.CardSection
+import com.aurikqq.planify.CardSections
+import com.aurikqq.planify.longCardLines
 import com.aurikqq.planify.components.CardMotionMillis
 import com.aurikqq.planify.components.CardPlacement
 import com.aurikqq.planify.components.cardCollapse
@@ -99,7 +103,7 @@ data class NotesScreenUiState(
     val tempNoteTitle: String = "",
     val tempNote: String = "",
     val isAddingNote: Boolean = false,
-    val isEditing: Boolean = false,
+    val editingId: String? = null,
     val isSignedIn: Boolean = false,
     val email: String = "",
     val plansPrefix: String = "--",
@@ -107,7 +111,7 @@ data class NotesScreenUiState(
 )
 
 @Composable
-fun NotesScreen(modifier: Modifier = Modifier) {
+fun NotesScreen(modifier: Modifier = Modifier, isCurrent: Boolean = true) {
     val context = LocalContext.current
 
     val viewModel: NotesScreenViewModel = viewModel(
@@ -146,8 +150,21 @@ fun NotesScreen(modifier: Modifier = Modifier) {
     }
 
     val cardPlacement = remember { CardPlacement() }
-    val height by animateDpAsState(if (uiState.notes.isNotEmpty()) 24.dp else 48.dp, tween())
+    val listState = androidx.compose.foundation.lazy.rememberLazyListState()
+    val longCards = remember(uiState.notes, uiState.editingId) {
+        buildMap<Int, CardLines> {
+            uiState.notes.forEachIndexed { index, note ->
+                if (note.isExpanded && note.id != uiState.editingId)
+                    longCardLines(note.text)?.let { put(index, it) }
+            }
+        }
+    }
+    val sections = remember(uiState.notes.size, longCards) {
+        CardSections(uiState.notes.size, longCards.mapValues { it.value.extra })
+    }
+    val height by animateDpAsState(if (uiState.notes.isNotEmpty()) 24.dp else EmptyListTopPadding, tween())
     LazyColumn(
+        state = listState,
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Top,
         contentPadding = PaddingValues(
@@ -164,10 +181,23 @@ fun NotesScreen(modifier: Modifier = Modifier) {
                 item { Spacer(Modifier.size(16.dp)) }
             }
 
-            items(uiState.notes, key = { it.id }) { note ->
-                NoteCard(note, viewModel, uiState,
-                    keyboardController, focusRequester, Modifier.animateItem(placementSpec = cardPlacement.spec),
-                    cardPlacement, onDelete = { pendingDelete = note })
+            items(sections.size, key = { slot ->
+                val index = sections.index(slot)
+                val part = slot - sections.start(index)
+                val id = uiState.notes[index].id
+                if (part == 0) id else "note-part-$part-$id"
+            }) { slot ->
+                val index = sections.index(slot)
+                val note = uiState.notes[index]
+                val part = slot - sections.start(index)
+                NoteCard(note, part, longCards[index], viewModel, uiState.plansPrefix, uiState.editingId == note.id,
+                    uiState.editingId == null && !uiState.isAddingNote,
+                    keyboardController, focusRequester, isCurrent, Modifier.animateItem(placementSpec = cardPlacement.spec),
+                    cardPlacement, onEdit = {
+                        if (part > 0) listState.requestScrollToItem(sections.start(index) +
+                            if (uiState.isNotesButtonAtEnd) 0 else 2)
+                        viewModel.beginEditing(note)
+                    }, onDelete = { pendingDelete = note })
             }
 
             if (uiState.isNotesButtonAtEnd) {
@@ -221,7 +251,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.addNoteSection(
             label = "addNoteEditor"
         ) { adding ->
             if (!adding) {
-                val isEnabled = !uiState.isEditing && !uiState.isAddingNote
+                val isEnabled = uiState.editingId == null && !uiState.isAddingNote
 
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
@@ -270,29 +300,30 @@ private fun androidx.compose.foundation.lazy.LazyListScope.addNoteSection(
 
 @Composable
 private fun NoteCard(
-    note: Note, viewModel: NotesScreenViewModel, uiState: NotesScreenUiState,
-    keyboardController: SoftwareKeyboardController?, focusRequester: FocusRequester, modifier: Modifier,
+    note: Note, part: Int, longLines: CardLines?, viewModel: NotesScreenViewModel, prefix: String, isEditing: Boolean, isChangeEnabled: Boolean,
+    keyboardController: SoftwareKeyboardController?, focusRequester: FocusRequester, isCurrent: Boolean, modifier: Modifier,
     cardPlacement: CardPlacement,
-    onDelete: () -> Unit
+    onEdit: () -> Unit, onDelete: () -> Unit
 ) {
+    val first = part == 0
+    val last = part == (longLines?.extra ?: 0)
     Box(modifier) {
-        Card(
-            elevation = CardDefaults.cardElevation(4.dp),
-            modifier = Modifier
-                .widthIn(max = 800.dp)
-                .fillMaxWidth()
-                .defaultMinSize(minHeight = 120.dp)
-                .padding(8.dp)
+        val isExpanded = note.isExpanded
+        val expansion = remember { MutableTransitionState(isExpanded) }
+        LaunchedEffect(isExpanded) { expansion.targetState = isExpanded }
+        if (!isEditing) cardPlacement.Track(expansion)
+        val deg by animateFloatAsState(if (isExpanded) 180f else 0f, tween(CardMotionMillis))
+        CardSection(
+            first, last,
+            onClickLabel = stringResource(if (isExpanded) R.string.a11y_collapse else R.string.a11y_expand),
+            onClick = if (isEditing) null else ({
+                expansion.targetState = !isExpanded
+                viewModel.setNote(note.copy(isExpanded = !isExpanded))
+            })
         ) {
-            var isEditing by remember { mutableStateOf(false) }
-            var isExpanded by rememberSaveable(note.id) { mutableStateOf(note.isExpanded) }
-            val expansion = remember { MutableTransitionState(isExpanded) }
-            if (!isEditing) cardPlacement.Track(expansion)
-            val deg by animateFloatAsState(if (isExpanded) 180f else 0f, tween(CardMotionMillis))
-
-            Column(modifier = Modifier.padding(16.dp)) {
+            Column {
                 if (!isEditing) {
-                    Row(
+                    if (first) Row(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier.fillMaxWidth()
@@ -305,17 +336,11 @@ private fun NoteCard(
                             modifier = Modifier
                                 .padding(bottom = 8.dp)
                         )
-                        IconButton(
-                            onClick = {
-                                isExpanded = !isExpanded
-                                expansion.targetState = isExpanded
-                                viewModel.setNote(note.copy(isExpanded = isExpanded))
-                            },
-                            shape = RoundedCornerShape(12.dp)
-                        ) {
+                        Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
                             Icon(
-                                Icons.Default.KeyboardArrowDown, stringResource(if (isExpanded) R.string.a11y_collapse else R.string.a11y_expand),
-                                modifier = Modifier.rotate(deg)
+                                Icons.Default.KeyboardArrowDown,
+                                contentDescription = null,
+                                modifier = Modifier.graphicsLayer { rotationZ = deg }
                             )
                         }
                     }
@@ -325,38 +350,16 @@ private fun NoteCard(
                         exit = cardCollapse
                     ) {
                         Column {
-                            note.text.lines().forEachIndexed { index, str ->
-                                if (str.isNotBlank()) {
-                                    val prefix = uiState.plansPrefix
-                                    if (str.trimStart().startsWith(prefix)) {
-                                        val isDone = str.trimStart().startsWith("$prefix*")
-                                        val cleanText = if (isDone) {
-                                            str.replaceFirst("$prefix*", "").trim()
-                                        } else {
-                                            str.replaceFirst(prefix, "").trim()
-                                        }
-
-                                        PlansUnit(
-                                            isDone = isDone,
-                                            text = cleanText,
-                                            onClick = { viewModel.toggleNotePlanCompletion(note, index) }
-                                        )
-                                    } else {
-                                        Text(
-                                            text = str,
-                                            color = MaterialTheme.colorScheme.onSurface,
-                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
-                                        )
-                                    }
-                                }
-                            }
+                            val lines = longLines ?: remember(note.text) { CardLines(note.text) }
+                            lines.Rows(part, prefix) { viewModel.toggleNotePlanCompletion(note, it) }
                         }
                     }
                 } else {
+                    val draft = viewModel.editingNote.collectAsState().value ?: note
                     OutlinedTextField(
-                        value = note.title,
+                        value = draft.title,
                         onValueChange = {
-                            viewModel.onNoteTitleEditingInput(note, it)
+                            viewModel.editTitle(it)
                         },
                         textStyle = LocalTextStyle.current.copy(
                             fontSize = 18.sp,
@@ -369,14 +372,14 @@ private fun NoteCard(
                             .fillMaxWidth()
                     )
 
-                    LaunchedEffect(Unit) {
+                    if (isCurrent) LaunchedEffect(Unit) {
                         focusRequester.requestFocus()
                         keyboardController?.show()
                     }
                     OutlinedTextField(
-                        value = note.text,
+                        value = draft.text,
                         onValueChange = {
-                            viewModel.onNoteTextEditingInput(note, it)
+                            viewModel.editText(it)
                         },
                         textStyle = LocalTextStyle.current.copy(
                             color = MaterialTheme.colorScheme.onSurface
@@ -387,21 +390,17 @@ private fun NoteCard(
                             .focusRequester(focusRequester)
                     )
                 }
-                Spacer(modifier = Modifier.size(16.dp))
+                if (last) Spacer(modifier = Modifier.size(16.dp))
 
-                Row(
+                if (last) Row(
                     horizontalArrangement = if (isExpanded) Arrangement.SpaceBetween else Arrangement.End,
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     if (!isEditing) {
                         Row {
                             if (isExpanded) {
-                                val isChangeEnabled = !uiState.isEditing && !uiState.isAddingNote
                                 AnimatedNoteActionButton(
-                                    onClick = {
-                                        isEditing = true
-                                        viewModel.isEditing(true)
-                                    },
+                                    onClick = onEdit,
                                     enabled = isChangeEnabled
                                 ) {
                                     Text(stringResource(R.string.button_change))
@@ -419,9 +418,7 @@ private fun NoteCard(
                         if (isSystemInDarkTheme()) {
                             AnimatedElevatedButton(
                                 onClick = {
-                                    isEditing = false
-                                    viewModel.setNote(note)
-                                    viewModel.isEditing(false)
+                                    viewModel.finishEditing()
 
                                     //viewModel.updateWidget(note)
                                 }
@@ -432,9 +429,7 @@ private fun NoteCard(
                         else {
                             AnimatedButton(
                                 onClick = {
-                                    isEditing = false
-                                    viewModel.setNote(note)
-                                    viewModel.isEditing(false)
+                                    viewModel.finishEditing()
 
                                     //viewModel.updateWidget(note)
                                 }
@@ -447,7 +442,7 @@ private fun NoteCard(
             }
         }
     }
-    Spacer(modifier = Modifier.size(16.dp))
+    if (last) Spacer(modifier = Modifier.size(16.dp))
 }
 
 @Composable

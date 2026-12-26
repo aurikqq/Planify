@@ -31,6 +31,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
@@ -65,9 +66,13 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.ScaffoldDefaults
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
+import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.SliderState
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -93,6 +98,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.credentials.CredentialManager
@@ -137,7 +143,7 @@ data class SettingsScreenUiState (
 @OptIn(ExperimentalMaterial3Api::class)
 @SuppressLint("NewApi")
 @Composable
-fun SettingsScreen(viewModel: SettingsScreenViewModel) {
+fun SettingsScreen(viewModel: SettingsScreenViewModel, active: Boolean = true, showTopBar: Boolean = true) {
     val context = LocalContext.current
     val uiState by viewModel.uiState.collectAsState()
 
@@ -166,7 +172,7 @@ fun SettingsScreen(viewModel: SettingsScreenViewModel) {
     }
 
     val review = signInReview.review
-    if (review != null) {
+    if (active && review != null) {
         SignInRecordsDialog(
             visible = !comparingRecords,
             busy = signInReview.loading,
@@ -177,7 +183,7 @@ fun SettingsScreen(viewModel: SettingsScreenViewModel) {
         if (comparingRecords) {
             AccountComparisonScreen(review.guest, review.account) { comparingRecords = false }
         }
-    } else if (signInReview.loading || signInReview.failed) {
+    } else if (active && (signInReview.loading || signInReview.failed)) {
         AccountReviewStatusDialog(
             loading = signInReview.loading,
             onRetry = viewModel::retrySignInReview,
@@ -202,21 +208,13 @@ fun SettingsScreen(viewModel: SettingsScreenViewModel) {
     }
 
     Scaffold(
-        topBar = { SettingsTopBar() },
+        topBar = { if (showTopBar) SettingsTopBar() },
+        contentWindowInsets = if (showTopBar) ScaffoldDefaults.contentWindowInsets else WindowInsets(0, 0, 0, 0),
         containerColor = Color.Transparent,
         contentColor = MaterialTheme.colorScheme.onBackground
     ) { innerPadding ->
         if (isChangelogShown) {
-            AlertDialog(
-                onDismissRequest = { isChangelogShown = false },
-                title = { ChangelogTitle() },
-                text = { ChangelogContent() },
-                confirmButton = {
-                    AnimatedTextButton(onClick = { isChangelogShown = false }) {
-                        Text(stringResource(R.string.button_got_it))
-                    }
-                }
-            )
+            UpdateDialog { isChangelogShown = false }
         }
 
         if (isThemeModalSheetShown) {
@@ -247,8 +245,6 @@ fun SettingsScreen(viewModel: SettingsScreenViewModel) {
                 .fillMaxSize()
                 .padding(top = innerPadding.calculateTopPadding()),
             contentPadding = PaddingValues(
-                    start = if (isTablet(context)) 64.dp else 0.dp,
-                    end = if (isTablet(context)) 64.dp else 0.dp,
                     bottom = if (isTablet(context)) 0.dp else 80.dp)
         ) {
             item("account") {
@@ -286,21 +282,12 @@ fun SettingsScreen(viewModel: SettingsScreenViewModel) {
                 SettingsCategory(stringResource(R.string.settings_category_notifications)) {
                     ListItem(
                         headlineContent = { Text(stringResource(R.string.setting_plans_notifications)) },
-                        trailingContent = {
-                            Switch(
-                                checked = tempPlansNotificationsEnabled,
-                                onCheckedChange = {
-                                    tempPlansNotificationsEnabled = it
-                                    viewModel.setPlansNotificationsEnabled(tempPlansNotificationsEnabled)
-                                    viewModel.setPlansNotificationCooldown(tempPlansNotificationsCooldown)
-                                    if (tempPlansNotificationsEnabled) {
-                                        //createNotificationChannel(context)
-                                        AlarmScheduler.scheduleRepeatingAlarm(context)
-                                    } else {
-                                        AlarmScheduler.cancelNotifications(context)
-                                    }
-                                }
-                            )
+                        trailingContent = { AppearanceSwitch(tempPlansNotificationsEnabled, onCheckedChange = null) },
+                        modifier = Modifier.toggleable(value = tempPlansNotificationsEnabled, role = Role.Switch) { enabled ->
+                            tempPlansNotificationsEnabled = enabled
+                            viewModel.setPlansNotificationsEnabled(enabled)
+                            viewModel.setPlansNotificationCooldown(tempPlansNotificationsCooldown)
+                            AlarmScheduler.refreshReminders(context, reset = false)
                         },
                         leadingContent = { Icon(Icons.Default.Notifications, null) },
                         colors = ListItemDefaults.colors(containerColor = Color.Transparent)
@@ -317,17 +304,14 @@ fun SettingsScreen(viewModel: SettingsScreenViewModel) {
                                     }
                                     Spacer(Modifier.size(8.dp))
 
-                                    Slider(
+                                    CooldownSlider(
                                         value = hours,
                                         onValueChange = { hours = it },
                                         onValueChangeFinished = {
                                             viewModel.setPlansNotificationCooldown(hours)
                                             tempPlansNotificationsCooldown = hours
-                                            //createNotificationChannel(context)
-                                            AlarmScheduler.scheduleRepeatingAlarm(context)
+                                            AlarmScheduler.refreshReminders(context, reset = false)
                                         },
-                                        valueRange = 1f..MAX_PLANS_NOTIFICATION_HOURS,
-                                        modifier = Modifier.height(24.dp)
                                     )
                                 }
                             },
@@ -336,21 +320,11 @@ fun SettingsScreen(viewModel: SettingsScreenViewModel) {
                     }
                     ListItem(
                         headlineContent = { Text(stringResource(R.string.setting_reset_notifications)) },
-                        trailingContent = {
-                            Switch(
-                                checked = tempResetNotificationsEnabled,
-                                onCheckedChange = {
-                                    tempResetNotificationsEnabled = it
-
-                                    viewModel.setResetNotificationsEnabled(tempResetNotificationsEnabled)
-                                    if (tempResetNotificationsEnabled) {
-                                        //createNotificationChannel(context)
-                                        AlarmScheduler.schedulePlansReset(context)
-                                    } else {
-                                        AlarmScheduler.cancelResetNotifications(context)
-                                    }
-                                }
-                            )
+                        trailingContent = { AppearanceSwitch(tempResetNotificationsEnabled, onCheckedChange = null) },
+                        modifier = Modifier.toggleable(value = tempResetNotificationsEnabled, role = Role.Switch) { enabled ->
+                            tempResetNotificationsEnabled = enabled
+                            viewModel.setResetNotificationsEnabled(enabled)
+                            AlarmScheduler.refreshReminders(context, plans = false)
                         },
                         leadingContent = { Icon(Icons.Default.NotificationsNone, null) },
                         supportingContent = { Text(stringResource(R.string.setting_reset_notifications_desc)) },
@@ -365,7 +339,7 @@ fun SettingsScreen(viewModel: SettingsScreenViewModel) {
                         headlineContent = { Text(stringResource(R.string.setting_notes_button_placement)) },
                         supportingContent = { Text(stringResource(R.string.setting_notes_button_placement_desc)) },
                         trailingContent = {
-                            Switch(
+                            AppearanceSwitch(
                                 checked = uiState.isNotesButtonAtEnd,
                                 onCheckedChange = { viewModel.setNotesButtonPlacement(it) }
                             )
@@ -834,12 +808,43 @@ fun PrefixInfoBottomSheet(prefix: String, onDismiss: () -> Unit) {
 }
 
 @Composable
+private fun AppearanceSwitch(checked: Boolean, onCheckedChange: ((Boolean) -> Unit)?) {
+    Switch(
+        checked = checked,
+        onCheckedChange = onCheckedChange,
+        thumbContent = if (checked) {
+            { Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(16.dp)) }
+        } else null
+    )
+}
+
+@Composable
+private fun CooldownSlider(value: Float, onValueChange: (Float) -> Unit, onValueChangeFinished: () -> Unit) {
+    val state = remember { SliderState(value, trackRange = 1f..MAX_PLANS_NOTIFICATION_HOURS) }
+    val interactionSource = remember { MutableInteractionSource() }
+    state.value = value
+
+    Slider(
+        state = state,
+        onValueChange = onValueChange,
+        onValueChangeFinished = onValueChangeFinished,
+        interactionSource = interactionSource,
+        thumb = {
+            SliderDefaults.Thumb(interactionSource = interactionSource, thumbSize = DpSize(4.dp, 24.dp))
+        },
+        track = {
+            SliderDefaults.Track(sliderState = it, trackCornerSize = 8.dp, drawStopIndicator = null)
+        }
+    )
+}
+
+@Composable
 internal fun SeasonalEffectsSetting(enabled: Boolean, onChange: (Boolean) -> Unit) {
     ListItem(
         headlineContent = { Text(stringResource(R.string.setting_seasonal_effects)) },
         supportingContent = { Text(stringResource(R.string.setting_seasonal_effects_description)) },
         leadingContent = { Icon(Icons.Default.AcUnit, contentDescription = null) },
-        trailingContent = { Switch(checked = enabled, onCheckedChange = null) },
+        trailingContent = { AppearanceSwitch(checked = enabled, onCheckedChange = null) },
         modifier = Modifier.toggleable(value = enabled, role = Role.Switch, onValueChange = onChange)
     )
 }

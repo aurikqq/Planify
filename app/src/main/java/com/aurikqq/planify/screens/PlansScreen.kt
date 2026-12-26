@@ -1,7 +1,6 @@
 package com.aurikqq.planify.screens
 
 import android.Manifest
-import android.annotation.SuppressLint
 import android.app.AlarmManager
 import android.content.Context
 import android.content.Intent
@@ -49,23 +48,18 @@ import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ArrowBackIosNew
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.History
-import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
-import androidx.compose.material3.DrawerState
 import androidx.compose.material3.ElevatedButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -75,6 +69,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.key
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.mutableStateOf
@@ -86,13 +81,20 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextAlign
@@ -108,19 +110,22 @@ import com.aurikqq.planify.R
 import com.aurikqq.planify.components.AnimatedNoteActionButton
 import com.aurikqq.planify.components.AnimatedButton
 import com.aurikqq.planify.components.AnimatedElevatedButton
-import com.aurikqq.planify.components.PlansUnit
+import com.aurikqq.planify.components.PlanRow
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.drawscope.clipRect
 import com.aurikqq.planify.components.CardMotionMillis
 import com.aurikqq.planify.components.cardCollapse
 import com.aurikqq.planify.components.cardExpand
 import com.aurikqq.planify.createNotificationChannel
-import com.aurikqq.planify.isTablet
-import com.aurikqq.planify.screenTitleUnderline
+import com.aurikqq.planify.formatDateLabel
+import com.aurikqq.planify.isKeyboardOpen
 import com.aurikqq.planify.viewmodels.PlansScreenViewModel
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import java.time.format.DateTimeParseException
+import java.time.format.FormatStyle
 import java.time.temporal.ChronoUnit
 import java.util.Locale
 import androidx.compose.ui.platform.LocalLocale
@@ -150,13 +155,23 @@ data class PlansScreenUiState(
     val isPermissionDialogShown: Boolean = false
 )
 
+internal class PlansEditorFocus {
+    var focusedDay by mutableStateOf<Pair<String, String>?>(null)
+    var restoreDay by mutableStateOf<Pair<String, String>?>(null)
+    var drawerOpening by mutableStateOf(false)
+    var bounds: LayoutCoordinates? = null
+}
+
+internal val LocalPlansEditorFocus = compositionLocalOf { PlansEditorFocus() }
+
 @Composable
 fun DaysListItem(
-    uiState: PlansScreenUiState,
+    hasDays: Boolean,
     date: String,
     isSelected: Boolean = false,
     isDaysListEditing: Boolean = false,
     onRemove: (() -> Unit)? = null,
+    modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
     val removeSpace = 64.dp
@@ -170,7 +185,7 @@ fun DaysListItem(
 
     Box(
         contentAlignment = Alignment.CenterStart,
-        modifier = Modifier
+        modifier = modifier
             .height(64.dp)
             .fillMaxWidth()
             .clipToBounds()
@@ -199,7 +214,7 @@ fun DaysListItem(
 
             Text(
                 text = date,
-                color = if (uiState.days.isNotEmpty())
+                color = if (hasDays)
                     MaterialTheme.colorScheme.onSecondaryContainer
                 else MaterialTheme.colorScheme.onBackground,
                 fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
@@ -209,15 +224,18 @@ fun DaysListItem(
 
         if (isSelected && LocalSeasonalEffects.current) {
             Image(
-                painterResource(R.drawable.snowflake), contentDescription = null,
+                painterResource(R.drawable.snowflake),
+                contentDescription = null,
                 modifier = Modifier.align(Alignment.TopEnd)
                     .padding(end = endPadding + 12.dp).size(32.dp).rotate(15f)
             )
         }
 
         if (onRemove != null) {
-            AnimatedVisibility(
-                visible = isDaysListEditing,
+            val removal = remember { androidx.compose.animation.core.MutableTransitionState(isDaysListEditing) }
+            removal.targetState = isDaysListEditing
+            if (removal.currentState || removal.targetState || !removal.isIdle) AnimatedVisibility(
+                visibleState = removal,
                 modifier = Modifier.align(Alignment.CenterEnd),
                 enter = slideInHorizontally(tween(duration)) { it } + fadeIn(tween(duration)),
                 exit = slideOutHorizontally(tween(duration)) { it } + fadeOut(tween(duration))
@@ -236,48 +254,103 @@ fun DaysListItem(
 
 @Composable
 fun DaysList(
-    viewModel: PlansScreenViewModel = viewModel(),
-    onDateSelected: (String) -> Unit,
+    uiState: PlansScreenUiState,
+    modifier: Modifier,
+    onRemoveDay: (Pair<String, String>) -> Unit,
+    onDateSelected: (String) -> Unit
 ) {
-    val uiState by viewModel.uiState.collectAsState()
-
     val locale = LocalLocale.current.platformLocale
     val tomorrow = stringResource(R.string.label_tomorrow)
-    val dateLabels = remember(uiState.days, uiState.currentDate, locale, tomorrow) {
-        val format = DateTimeFormatter.ofPattern("dd_MM_uuuu", Locale.ROOT)
-        val current = runCatching { LocalDate.parse(uiState.currentDate, format) }.getOrDefault(LocalDate.now())
-        val output = mutableMapOf<String, DateTimeFormatter>()
-        uiState.days.mapNotNull { day ->
-            val date = runCatching { LocalDate.parse(day.second, format) }.getOrNull() ?: return@mapNotNull null
-            val difference = ChronoUnit.DAYS.between(current, date)
-            val pattern = if (difference in 2..7) "dMMMM E"
-                else if (current.year == date.year) "dMMMM" else "dMMMM yyyy"
-            val label = if (difference == 1L) tomorrow else date.format(output.getOrPut(pattern) {
-                DateTimeFormatter.ofPattern(android.text.format.DateFormat.getBestDateTimePattern(locale, pattern), locale)
-            })
-            day to label
-        }
+    val format = remember { DateTimeFormatter.ofPattern("dd_MM_uuuu", Locale.ROOT) }
+    val current = remember(uiState.currentDate) {
+        runCatching { LocalDate.parse(uiState.currentDate, format) }.getOrDefault(LocalDate.now())
+    }
+    val output = remember(locale) { mutableMapOf<String, DateTimeFormatter>() }
+    val days = remember(uiState.days) { uiState.days.distinctBy { it.second } }
+    var pendingRemoval by remember(uiState.email, uiState.isDaysListEditing) {
+        mutableStateOf<Pair<String, String>?>(null)
     }
 
-    Column(Modifier.fillMaxWidth()) {
-        Row {
-            Column {
-                DaysListItem(
-                    uiState, stringResource(R.string.label_today), uiState.currentDate == uiState.selectedPickerDate,
-                    isDaysListEditing = uiState.isDaysListEditing,
-                    onClick = { onDateSelected(uiState.currentDate) }
-                )
+    pendingRemoval?.let { day ->
+        val date = remember(day.second, locale) {
+            val dateFormat = DateTimeFormatter.ofLocalizedDate(FormatStyle.LONG).withLocale(locale)
+            LocalDate.parse(day.second, format).formatDateLabel(dateFormat)
+        }
+        AlertDialog(
+            onDismissRequest = { pendingRemoval = null },
+            title = { Text(stringResource(R.string.day_delete_title)) },
+            text = { Text(stringResource(R.string.day_delete_confirm, date)) },
+            confirmButton = {
+                TextButton(onClick = {
+                    pendingRemoval = null
+                    if (days.any { it.second == day.second }) onRemoveDay(day)
+                }) { Text(stringResource(R.string.a11y_delete)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingRemoval = null }) { Text(stringResource(R.string.button_cancel)) }
+            }
+        )
+    }
 
-                for ((day, date) in dateLabels) {
-                    val selected = day.second == uiState.selectedPickerDate
-                    DaysListItem(
-                        uiState, date, selected, uiState.isDaysListEditing,
-                        onRemove = { viewModel.removeDay(day) },
-                        onClick = { onDateSelected(day.second) }
-                    )
+    LazyColumn(modifier) {
+        item("today") {
+            DaysListItem(days.isNotEmpty(), stringResource(R.string.label_today),
+                uiState.currentDate == uiState.selectedPickerDate, uiState.isDaysListEditing,
+                onClick = { onDateSelected(uiState.currentDate) })
+        }
+        items(days.size, key = { days[it].second }) { index ->
+            val day = days[index]
+            val label = remember(day.second, current, locale, tomorrow) {
+                val date = runCatching { LocalDate.parse(day.second, format) }.getOrNull() ?: return@remember null
+                val difference = ChronoUnit.DAYS.between(current, date)
+                val pattern = if (difference in 2..7) "dMMMM E"
+                    else if (current.year == date.year) "dMMMM" else "dMMMM yyyy"
+                if (difference == 1L) tomorrow else date.formatDateLabel(output.getOrPut(pattern) {
+                    DateTimeFormatter.ofPattern(android.text.format.DateFormat.getBestDateTimePattern(locale, pattern), locale)
+                })
+            }
+            if (label != null) DaysListItem(true, label, day.second == uiState.selectedPickerDate, uiState.isDaysListEditing,
+                onRemove = { pendingRemoval = day },
+                modifier = Modifier.animateItem(
+                    fadeOutSpec = tween(CardMotionMillis),
+                    placementSpec = tween(CardMotionMillis)
+                ),
+                onClick = { onDateSelected(day.second) })
+        }
+    }
+}
+
+@Composable
+private fun PlanBlock(
+    lines: List<String>, start: Int, end: Int, first: Boolean, last: Boolean,
+    prefix: String, active: Boolean, onToggle: (Int) -> Unit, modifier: Modifier = Modifier
+) {
+    val top = if (first) 12.dp else 0.dp
+    val bottom = if (last) 12.dp else 0.dp
+    val shape = RoundedCornerShape(top, top, bottom, bottom)
+    Column(modifier) {
+        Card(
+            shape = shape,
+            elevation = CardDefaults.cardElevation(0.dp),
+            modifier = Modifier.padding(8.dp, if (first) 8.dp else 0.dp, 8.dp, if (last) 8.dp else 0.dp)
+                .widthIn(max = 800.dp).fillMaxWidth()
+                .then(if (first && last) Modifier else Modifier.drawWithContent {
+                    val margin = 12.dp.toPx()
+                    clipRect(-margin, if (first) -margin else 0f, size.width + margin,
+                        size.height + if (last) margin else 0f) { this@drawWithContent.drawContent() }
+                })
+                .shadow(4.dp, shape, clip = false)
+        ) {
+            Column(Modifier.padding(16.dp, if (first) 16.dp else 0.dp, 16.dp, if (last) 16.dp else 0.dp)
+                .animateContentSize(tween(CardMotionMillis))) {
+                if (first) Text(stringResource(R.string.plans_card_title), fontSize = 18.sp,
+                    fontWeight = FontWeight.Medium, modifier = Modifier.padding(bottom = 8.dp))
+                for (index in start until end) {
+                    PlanRow(lines[index], prefix, active) { onToggle(index) }
                 }
             }
         }
+        if (last) Spacer(Modifier.size(24.dp))
     }
 }
 
@@ -286,6 +359,7 @@ fun DailyPlansScreen(
     context: Context,
     uiState: PlansScreenUiState,
     viewModel: PlansScreenViewModel = viewModel(),
+    canRestoreFocus: Boolean = true,
     //onPlansRendered: (Rect) -> Unit
 ) {
     if (!uiState.loaded) {
@@ -295,6 +369,10 @@ fun DailyPlansScreen(
         return
     }
     val selected = uiState.email to uiState.selectedPickerDate
+    val editorFocus = LocalPlansEditorFocus.current
+    LaunchedEffect(uiState.email) {
+        if (editorFocus.restoreDay?.first != uiState.email) editorFocus.restoreDay = null
+    }
     var visible by remember { mutableStateOf(selected) }
     var previousDay by remember { mutableStateOf(uiState) }
     val opacity = remember { Animatable(1f) }
@@ -312,7 +390,7 @@ fun DailyPlansScreen(
     key(visible) {
         val active = visible == selected
         Box(Modifier.fillMaxSize().graphicsLayer { alpha = opacity.value }) {
-            DailyPlansContent(context, if (active) uiState else previousDay, viewModel, active)
+            DailyPlansContent(context, if (active) uiState else previousDay, viewModel, active, canRestoreFocus)
         }
     }
 
@@ -323,7 +401,8 @@ private fun DailyPlansContent(
     context: Context,
     uiState: PlansScreenUiState,
     viewModel: PlansScreenViewModel,
-    active: Boolean
+    active: Boolean,
+    canRestoreFocus: Boolean
 ) {
     var planInput by remember(uiState.selectedPickerDate, uiState.isPlanEditing) {
         mutableStateOf(TextFieldValue(uiState.tempPlanInput, TextRange(uiState.tempPlanInput.length)))
@@ -408,7 +487,35 @@ private fun DailyPlansContent(
 
     val labelText = remember(bottomLabels) { bottomLabels.random() }
 
+    val lines = remember(uiState.plansForSelectedDate) { uiState.plansForSelectedDate.lines() }
+    val showPlan = uiState.havePlans && !uiState.isPlanEditing && uiState.plansForSelectedDate.isNotBlank()
+    val onToggle = remember(active, viewModel) { { index: Int -> if (active) viewModel.togglePlanCompletion(index) } }
+    val listState = rememberLazyListState()
+    val editorFocus = LocalPlansEditorFocus.current
+    val day = uiState.email to uiState.selectedPickerDate
+    val focusRequester = remember { FocusRequester() }
+    val keyboard = LocalSoftwareKeyboardController.current
+    val editorIndex = if (lines.size > 64 && showPlan) (lines.size + 7) / 8 else 1
+    val restoreFocus = active && canRestoreFocus && !editorFocus.drawerOpening && editorFocus.restoreDay == day
+    LaunchedEffect(restoreFocus) {
+        if (restoreFocus) {
+            if (listState.layoutInfo.visibleItemsInfo.none { it.key == "editor" }) {
+                listState.scrollToItem(editorIndex)
+            }
+            if (focusRequester.requestFocus()) {
+                keyboard?.show()
+            }
+        }
+    }
+
+    val keyboardOpen = isKeyboardOpen()
+    var viewportHeight by remember { mutableStateOf(0) }
+    val maximumInputHeight = if (keyboardOpen && viewportHeight > 0) {
+        with(LocalDensity.current) { (viewportHeight.toDp() - 64.dp).coerceIn(120.dp, 600.dp) }
+    } else 600.dp
+
     LazyColumn(
+        state = listState,
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(0.dp, BiasAlignment.Vertical(verticalBias)),
         contentPadding = PaddingValues(
@@ -418,75 +525,22 @@ private fun DailyPlansContent(
         modifier = Modifier
             .fillMaxSize()
             .imePadding()
+            .onSizeChanged { viewportHeight = it.height }
     ) {
-        item("plans") {
-            AnimatedVisibility(
-                visible = uiState.havePlans && uiState.plansForSelectedDate.isNotBlank() && !uiState.isPlanEditing,
-                enter = cardExpand,
-                exit = cardCollapse
-            ) {
-                Column {
-                    Card(
-                        elevation = CardDefaults.cardElevation(0.dp),
-                        modifier = Modifier
-                            .padding(8.dp)
-                            .widthIn(max = 800.dp)
-                            .fillMaxWidth()
-                            .shadow(
-                                elevation = 4.dp,
-                                shape = RoundedCornerShape(12.dp),
-                                clip = false
-                            )
-    //                        .onGloballyPositioned { coords ->
-    //                            val position = coords.positionInRoot()
-    //                            val size = coords.size
-    //
-    //                            val rect = Rect(
-    //                                position.x.toInt(),
-    //                                position.y.toInt(),
-    //                                (position.x + size.width).toInt(),
-    //                                (position.y + size.height).toInt()
-    //                            )
-    //                            onPlansRendered(rect)
-    //                        }
-                    ) {
-                        Column(modifier = Modifier.padding(16.dp).animateContentSize(tween(CardMotionMillis))) {
-                            Text(
-                                text = stringResource(R.string.plans_card_title),
-                                fontSize = 18.sp,
-                                fontWeight = FontWeight.Medium,
-                                modifier = Modifier
-                                    .padding(bottom = 8.dp)
-                            )
-                            uiState.plansForSelectedDate.lines().forEachIndexed { index, str ->
-                                if (str.isNotBlank()) {
-                                    if (str.trimStart().startsWith(uiState.plansPrefix)) {
-                                        val prefix = uiState.plansPrefix
-                                        val isDone = str.trimStart().startsWith("$prefix*")
-                                        val cleanText = if (isDone) {
-                                            str.replaceFirst("$prefix*", "").trim()
-                                        } else {
-                                            str.replaceFirst(prefix, "").trim()
-                                        }
-
-                                        PlansUnit(
-                                            isDone = isDone,
-                                            text = cleanText,
-                                            onClick = { if (active) viewModel.togglePlanCompletion(index) },
-                                            enabled = active
-                                        )
-                                    } else {
-                                        Text(
-                                            text = str,
-                                            color = MaterialTheme.colorScheme.onSurface,
-                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    Spacer(modifier = Modifier.size(24.dp))
+        if (lines.size > 64 && showPlan) {
+            // A long plan still looks like one card. Compose only the visible groups.
+            val blocks = (lines.size + 7) / 8
+            items(blocks, key = { "plan-block-$it" }, contentType = { "plan-block" }) { block ->
+                val first = block == 0
+                val last = block == blocks - 1
+                val start = block * 8
+                PlanBlock(lines, start, minOf(start + 8, lines.size), first, last,
+                    uiState.plansPrefix, active, onToggle, Modifier.animateItem())
+            }
+        } else {
+            item("plans") {
+                AnimatedVisibility(visible = showPlan, enter = cardExpand, exit = cardCollapse) {
+                    PlanBlock(lines, 0, lines.size, true, true, uiState.plansPrefix, active, onToggle)
                 }
             }
         }
@@ -494,8 +548,9 @@ private fun DailyPlansContent(
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 val onInputChange: (TextFieldValue) -> Unit = {
                     if (active) {
+                        val textChanged = planInput.text != it.text
                         planInput = it
-                        viewModel.onTempPlanInputChange(it.text)
+                        if (textChanged) viewModel.onTempPlanInputChange(it.text)
                     }
                 }
                 val inputLabel = when {
@@ -503,13 +558,30 @@ private fun DailyPlansContent(
                     uiState.havePlans -> R.string.label_add_plans
                     else -> R.string.label_set_plans
                 }
+                val cardCoordinates = remember { arrayOfNulls<LayoutCoordinates>(1) }
                 Card(
                     elevation = CardDefaults.cardElevation(4.dp),
-                    modifier = Modifier.widthIn(max = 800.dp).fillMaxWidth().padding(8.dp).animateContentSize(tween(CardMotionMillis))
+                    modifier = Modifier.widthIn(max = 800.dp).fillMaxWidth().padding(8.dp)
+                        .onGloballyPositioned {
+                            cardCoordinates[0] = it
+                            if (editorFocus.focusedDay == day) editorFocus.bounds = it
+                        }
+                        .then(if (keyboardOpen) Modifier else Modifier.animateContentSize(tween(CardMotionMillis)))
                 ) {
                     ActivityPlanInput(planInput, onInputChange, stringResource(inputLabel),
                         uiState.activities, uiState.plansPrefix,
-                        Modifier.padding(16.dp).heightIn(max = 600.dp), enabled = active)
+                        Modifier.padding(16.dp).heightIn(max = maximumInputHeight),
+                        enabled = active,
+                        fieldModifier = Modifier.focusRequester(focusRequester).onFocusChanged {
+                            if (it.isFocused) {
+                                editorFocus.focusedDay = day
+                                editorFocus.bounds = cardCoordinates[0]
+                                editorFocus.restoreDay = null
+                            } else if (editorFocus.focusedDay == day) {
+                                editorFocus.focusedDay = null
+                                editorFocus.bounds = null
+                            }
+                        })
                 }
                 Spacer(modifier = Modifier.size(16.dp))
                 AnimatedContent(
@@ -524,10 +596,7 @@ private fun DailyPlansContent(
                             onClick = {
                                 viewModel.updateAccount()
                                 viewModel.saveNewPlans()
-                                createNotificationChannel(context)
-                                val repo = (context.applicationContext as com.aurikqq.planify.PlanifyApp).repository
-                                if (repo.getPlansNotificationsEnabled()) AlarmScheduler.scheduleRepeatingAlarm(context)
-                                if (repo.getResetNotificationsEnabled()) AlarmScheduler.schedulePlansReset(context)
+                                AlarmScheduler.refreshReminders(context, createChannel = true)
                                 if (!checkPermissions()) viewModel.showPermissionDialog()
                             },
                             enabled = isEnabled
@@ -587,86 +656,6 @@ private fun DailyPlansContent(
                     color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
                     modifier = Modifier
                         .padding(8.dp)
-                )
-            }
-        }
-    }
-}
-
-@SuppressLint("NonObservableLocale")
-@Composable
-fun TopBar(
-    uiState: PlansScreenUiState,
-    drawerState: DrawerState,
-    scope: CoroutineScope,
-    isHistoryShown: Boolean,
-    onHistoryClick: () -> Unit
-) {
-    var day: String
-    try {
-        val pattern = android.text.format.DateFormat.getBestDateTimePattern(Locale.getDefault(), "dMMMM")
-        day = LocalDate.parse(uiState.selectedPickerDate,
-            DateTimeFormatter.ofPattern("dd_MM_yyyy", Locale.getDefault()))
-            .format(DateTimeFormatter.ofPattern(pattern, Locale.getDefault()))
-    }
-    catch (_: Exception) {
-        day = uiState.selectedPickerDate
-    }
-
-    val color = ButtonDefaults.textButtonColors().contentColor
-
-    Row(verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween,
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(start = 8.dp)
-    ) {
-        if (!isTablet()) {
-            TextButton(onClick = { scope.launch { drawerState.open() } }
-            ) {
-                Icon(Icons.Default.Menu, null)
-                Spacer(modifier = Modifier.size(16.dp))
-                Text(
-                    text = day,
-                    fontSize = 18.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.screenTitleUnderline(color)
-                )
-            }
-        }
-        else {
-            Text(
-                text = day,
-                fontSize = 18.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = color,
-                modifier = Modifier.screenTitleUnderline(color)
-            )
-        }
-
-        IconButton(
-            onClick = {
-                onHistoryClick()
-            },
-            shape = RoundedCornerShape(12.dp),
-            colors = IconButtonDefaults.iconButtonColors(
-                contentColor = MaterialTheme.colorScheme.primary
-            ),
-            modifier = Modifier.padding(end = 16.dp)
-        ) {
-            AnimatedVisibility(visible = !isHistoryShown,
-                enter = fadeIn() + expandHorizontally(expandFrom = Alignment.Start),
-                exit = fadeOut() + shrinkHorizontally(shrinkTowards = Alignment.Start)
-            ) {
-                Icon(
-                    Icons.Default.History,
-                    null,
-                )
-            }
-            AnimatedVisibility(visible = isHistoryShown) {
-                Icon(
-                    Icons.Default.ArrowBackIosNew,
-                    null,
                 )
             }
         }

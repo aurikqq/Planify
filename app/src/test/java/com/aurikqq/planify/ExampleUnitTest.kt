@@ -6,6 +6,61 @@ import java.time.LocalDate
 
 class ExampleUnitTest {
     @Test
+    fun generationTracksOnlyInsertedLinesAndPreservesCheckedAndSkippedActivities() {
+        val existing = "  --* Школа\n-- Работа"
+        val activities = listOf("школа", "РАБОТА", "Парк", "парк", "Концерт").mapIndexed { i, title ->
+            ActivityDefinition("$i", title, emptyList(), emptyList(), "2026-01-01")
+        }
+        val origins = mutableMapOf<String, String>()
+        val (text, ids) = addActivityLines(existing, "--", activities, setOf("4")) { id, line ->
+            origins[id] = line
+        }
+        assertEquals("$existing\n-- Парк", text)
+        assertEquals(mapOf("2" to "-- Парк"), origins)
+        assertEquals(activities.map { it.id }.toSet(), ids)
+        assertEquals(text to ids, addActivityLines(text, "--", activities, ids))
+    }
+
+    @Test
+    fun fingerprintsRemainCompatibleAndUnchangedRecordsSkipLocalHashing() {
+        val records = (0 until 1000).associate { it.toString() to "Пример $it 😀" }
+        val baseline = records.mapValues { storageFingerprint(it.value) }
+        for (value in listOf("", "Пример 😀", "a".repeat(8192))) {
+            val original = java.security.MessageDigest.getInstance("SHA-256").digest(value.toByteArray())
+                .joinToString("") { "%02x".format(it) }
+            assertEquals(original, storageFingerprint(value))
+        }
+        var calls = 0
+        assertEquals(records, mergeCloudSnapshot(records, records.toMap(), baseline, emptySet()) {
+            calls++
+            storageFingerprint(it)
+        })
+        assertEquals(0, calls)
+    }
+
+    @Test
+    fun changedKeysSurviveCoalescedEventsAndHistoryRetainsDuplicates() {
+        val keys = ChangedKeys()
+        keys.mark("a")
+        keys.mark("b")
+        keys.mark("a")
+        val first = keys.take()
+        keys.mark("c")
+        assertEquals(setOf("a", "b"), first)
+        assertEquals(setOf("c"), keys.take())
+        val history = indexHistory(mapOf("01_12_2026" to "earlier", "02_12_2026#abc" to "copy",
+            "02_12_2026" to "main", "unknown" to "legacy"), java.time.format.DateTimeFormatter.ofPattern("dd_MM_uuuu"))
+        assertEquals(4, history.rows.size)
+        assertEquals("legacy", history.rows.last().first)
+        assertEquals("main", history.byDate[LocalDate.of(2026, 12, 2)]?.first)
+        val edited = history.withEdits(mapOf("02_12_2026" to "edited", "02_12_2026#abc" to "second"))
+        assertEquals("edited", edited.byDate[LocalDate.of(2026, 12, 2)]?.first)
+        assertEquals(history.rows.map { it.second }, edited.rows.map { it.second })
+        assertEquals("second", edited.rows.single { it.second.endsWith("#abc") }.first)
+        assertSame(edited, edited.withEdits(emptyMap()))
+    }
+
+    @Test
     fun compactBetaVersionsHaveNumericPrecedence() {
         assertTrue(isNewVersionAvailable("0.5.0", "v1.0.0-beta1"))
         assertTrue(isNewVersionAvailable("1.0.0-beta9", "1.0.0-beta10"))

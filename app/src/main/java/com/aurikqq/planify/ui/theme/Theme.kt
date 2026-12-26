@@ -6,6 +6,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.MotionScheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
@@ -68,9 +69,14 @@ fun PlanifyTheme(
 
     MaterialTheme(
         colorScheme = colors,
-        typography = Typography
+        typography = Typography,
+        motionScheme = remember { MotionScheme.expressive() }
     ) {
-        CompositionLocalProvider(LocalSeasonalEffects provides seasonalEffectsVisible, content = content)
+        CompositionLocalProvider(
+            LocalSeasonalEffects provides seasonalEffectsVisible,
+            com.aurikqq.planify.LocalSnowfallCovered provides remember { mutableStateOf(false) },
+            content = content
+        )
     }
 }
 

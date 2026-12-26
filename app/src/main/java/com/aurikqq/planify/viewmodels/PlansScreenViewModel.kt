@@ -5,6 +5,7 @@ import android.widget.Toast
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import com.aurikqq.planify.ActivityDefinition
 import com.aurikqq.planify.togglePlanLine
 import com.aurikqq.planify.replaceActivityInput
 import com.aurikqq.planify.R
@@ -15,6 +16,8 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.withLock
@@ -36,9 +39,19 @@ class PlansScreenViewModelFactory(
 class PlansScreenViewModel(private val repo: Repository) : ViewModel() {
     private val _uiState = MutableStateFlow(PlansScreenUiState())
     val uiState = _uiState.asStateFlow()
+    // Text edits are consumed by the daily editor only.
+    val navigationState = uiState.map { it.copy(tempPlanInput = "") }.distinctUntilChanged()
+
+    // Only the main thread publishes and reads this snapshot. An empty list is
+    // valid, so distinguish it from an account or revision that is still loading.
+    private var activitySnapshot: ActivitySnapshot? = null
+    private data class ActivitySnapshot(val owner: String, val revision: Int, val items: List<ActivityDefinition>)
+
+    internal fun cachedActivities(owner: String, revision: Int): List<ActivityDefinition>? =
+        activitySnapshot?.takeIf { it.owner == owner && it.revision == revision }?.items
 
     private val dateFormat = DateTimeFormatter.ofPattern("dd_MM_uuuu", Locale.ROOT)
-    private val maintenance = kotlinx.coroutines.sync.Mutex()
+    private val maintenance = kotlinx.coroutines.channels.Channel<Unit>(kotlinx.coroutines.channels.Channel.CONFLATED)
     private val dayRemoval = kotlinx.coroutines.sync.Mutex()
     private val selectionHistory = DaySelectionHistory()
     private val savingDrafts = mutableSetOf<Pair<String, String>>()
@@ -46,6 +59,24 @@ class PlansScreenViewModel(private val repo: Repository) : ViewModel() {
     init {
         loadInitialData()
         observeRepositoryChanges()
+        viewModelScope.launch {
+            for (request in maintenance) {
+                val owner = repo.accountChanged.value
+                val revision = repo.activitiesUpdatedFlow.value
+                repo.addUpcomingActivities()
+                val activities = withContext(Dispatchers.IO) { repo.getActivities() }
+                if (owner == repo.accountChanged.value && revision == repo.activitiesUpdatedFlow.value) {
+                    activitySnapshot = ActivitySnapshot(owner, revision, activities)
+                }
+                val days = repo.pruneDayList(LocalDate.now())
+                if (owner != repo.accountChanged.value || revision != repo.activitiesUpdatedFlow.value) continue
+                _uiState.update {
+                    val date = it.selectedPickerDate
+                    it.copy(activities = activities, days = days,
+                        plansForSelectedDate = repo.getPlansForDate(date), havePlans = repo.havePlansForDate(date))
+                }
+            }
+        }
         viewModelScope.launch {
             repo.daysUpdatedFlow.collect {
                 if (!_uiState.value.loaded) return@collect
@@ -60,6 +91,7 @@ class PlansScreenViewModel(private val repo: Repository) : ViewModel() {
             repo.accountChanged.collect { account ->
                 if (account != lastAccount) {
                     lastAccount = account
+                    activitySnapshot = null
                     selectionHistory.clear()
                     val today = LocalDate.now().format(dateFormat)
                     _uiState.update { it.copy(
@@ -163,18 +195,8 @@ class PlansScreenViewModel(private val repo: Repository) : ViewModel() {
     }
 
     fun refreshActivities() {
-        viewModelScope.launch {
-            maintenance.withLock {
-                repo.addUpcomingActivities()
-                val activities = withContext(Dispatchers.IO) { repo.getActivities() }
-                val days = repo.pruneDayList(LocalDate.now())
-                _uiState.update {
-                    val date = it.selectedPickerDate
-                    it.copy(activities = activities, days = days,
-                        plansForSelectedDate = repo.getPlansForDate(date), havePlans = repo.havePlansForDate(date))
-                }
-            }
-        }
+        // Finish the active generation, keeping at most one newer request.
+        maintenance.trySend(Unit)
     }
 
     fun insertActivitySuggestion(title: String) {
@@ -184,7 +206,7 @@ class PlansScreenViewModel(private val repo: Repository) : ViewModel() {
     fun onTempPlanInputChange(new: String) {
         val state = _uiState.value
         if (state.email != repo.accountChanged.value) return
-        repo.setTempPlans(state.selectedPickerDate, new, state.isPlanEditing)
+        repo.setTempPlans(state.selectedPickerDate, new, state.isPlanEditing, state.email)
 
         _uiState.update { it.copy(tempPlanInput = new) }
     }
@@ -221,7 +243,7 @@ class PlansScreenViewModel(private val repo: Repository) : ViewModel() {
 
     fun startEditingPlans() {
         val plans = _uiState.value.plansForSelectedDate
-        repo.setTempPlans(_uiState.value.selectedPickerDate, plans, true)
+        repo.setTempPlans(_uiState.value.selectedPickerDate, plans, true, _uiState.value.email)
 
         _uiState.update {
             it.copy(
@@ -298,7 +320,7 @@ class PlansScreenViewModel(private val repo: Repository) : ViewModel() {
     }
 
     fun tempPlans(plans: String) {
-        repo.setTempPlans(_uiState.value.selectedPickerDate, plans, _uiState.value.isPlanEditing)
+        repo.setTempPlans(_uiState.value.selectedPickerDate, plans, _uiState.value.isPlanEditing, _uiState.value.email)
         _uiState.update {
             it.copy(
                 tempPlanInput = plans

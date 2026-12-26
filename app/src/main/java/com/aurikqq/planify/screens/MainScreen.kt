@@ -6,19 +6,19 @@ import android.content.Intent
 import android.os.Build
 import android.provider.Settings
 import android.widget.Toast
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.Transition
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.expandVertically
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkVertically
-import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -27,14 +27,17 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.systemBarsPadding
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.pager.PagerState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.InlineTextContent
 import androidx.compose.foundation.text.appendInlineContent
@@ -42,12 +45,16 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.EditCalendar
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.CircularWavyProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.DatePicker
 import androidx.compose.material3.DatePickerDialog
-import androidx.compose.material3.DrawerState
+import androidx.compose.foundation.gestures.AnchoredDraggableState
+import androidx.compose.material3.DrawerValue
+import androidx.compose.material3.ModalDrawerSheet
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SelectableDates
 import androidx.compose.material3.Surface
@@ -62,16 +69,18 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLocale
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -79,28 +88,33 @@ import androidx.compose.ui.text.Placeholder
 import androidx.compose.ui.text.PlaceholderVerticalAlign
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.viewmodel.compose.viewModel
-import coil.compose.AsyncImage
-import com.aurikqq.planify.CHANGELOG
 import com.aurikqq.planify.LocalSeasonalEffects
-import com.aurikqq.planify.snowfall
 import com.aurikqq.planify.PlanifyApp
 import com.aurikqq.planify.PREFERENCES_NAME
 import com.aurikqq.planify.R
 import com.aurikqq.planify.Repository
 import com.aurikqq.planify.RequestNotificationsPermission
-import com.aurikqq.planify.TabsBar
+import com.aurikqq.planify.ScreenTransitionMillis
+import com.aurikqq.planify.MainPager
+import com.aurikqq.planify.PlanifyDrawerWidth
+import com.aurikqq.planify.SwipeAction
+import com.aurikqq.planify.screenSwipe
 import com.aurikqq.planify.checkUpdates
 import com.aurikqq.planify.components.AnimatedElevatedButton
 import com.aurikqq.planify.components.AnimatedTextButton
 import com.aurikqq.planify.components.AnimatedTonalButton
 import com.aurikqq.planify.downloadApk
+import com.aurikqq.planify.findDownloadedUpdate
 import com.aurikqq.planify.installApk
-import com.aurikqq.planify.isTablet
 import com.aurikqq.planify.mainScreenTabs
+import com.aurikqq.planify.rememberDatePickerLabelFormatter
 import com.aurikqq.planify.viewmodels.HistoryScreenViewModel
 import com.aurikqq.planify.viewmodels.HistoryScreenViewModelFactory
 import com.aurikqq.planify.viewmodels.NotesScreenViewModel
@@ -120,55 +134,59 @@ import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun MainScreen(
+internal fun MainScreen(
     context: Context,
     viewModel: PlansScreenViewModel,
     uiState: PlansScreenUiState,
-    drawerState: DrawerState,
     scope: CoroutineScope,
+    pagerState: PagerState,
+    isHistoryShown: Boolean,
+    historyTransition: Transition<Boolean>,
+    onStartDrawerSwipe: () -> SwipeAction?,
+    onStartActivitiesSwipe: () -> SwipeAction?,
     modifier: Modifier = Modifier,
-    //setDrawerContent: @Composable (@Composable () -> Unit) -> Unit,
-    //onPlansRendered: (Rect) -> Unit
+    isActive: Boolean = true
 ) {
     var showUpdateDialog by remember { mutableStateOf(false) }
 
-    val chosenDates = mutableListOf<String>()
-    for (date in uiState.days) { chosenDates.add(date.second) }
 
-    var isHistoryShown by rememberSaveable { mutableStateOf(false) }
-    val pagerState = rememberPagerState(pageCount = { mainScreenTabs.size })
-
-    val datePickerState = rememberDatePickerState(
-        selectableDates = object : SelectableDates {
-            override fun isSelectableDate(utcTimeMillis: Long): Boolean {
-                val selectedDate = Instant.ofEpochMilli(utcTimeMillis)
-                    .atZone(java.time.ZoneOffset.UTC)
-                    .toLocalDate()
-                val today = LocalDate.now()
-
-                val isFuture = selectedDate.isAfter(today)
-                val isChosen = chosenDates.contains(selectedDate.format(
-                    DateTimeFormatter.ofPattern("dd_MM_yyyy", Locale.getDefault())
-                ))
-
-                return isFuture && !isChosen
+    val boundarySwipe: (Boolean, Float) -> SwipeAction? = { left, _ ->
+        if (left) onStartActivitiesSwipe() else onStartDrawerSwipe()
+    }
+    val screenGestures = if (isActive && !isHistoryShown) {
+        Modifier.screenSwipe(isHistoryShown) { left, width ->
+            val start = pagerState.settledPage
+            val direction = if (left) 1 else -1
+            val adjacentTab = start + direction
+            when {
+                pagerState.isScrollInProgress || width <= 0f -> null
+                adjacentTab in mainScreenTabs.indices -> {
+                    var applied = 0f
+                    SwipeAction(
+                        width,
+                        move = { distance ->
+                            applied += pagerState.dispatchRawDelta(direction * distance - applied)
+                        },
+                        finish = { complete, _ ->
+                            scope.launch {
+                                pagerState.animateScrollToPage(
+                                    if (complete) adjacentTab else start,
+                                    animationSpec = tween(ScreenTransitionMillis)
+                                )
+                            }
+                        }
+                    )
+                }
+                else -> boundarySwipe(left, width)
             }
         }
-    )
+    } else Modifier
 
-    val app = context.applicationContext as PlanifyApp
-    val repository = app.repository
     LaunchedEffect(uiState.loaded, uiState.isUpdatePopupShown) {
         if (uiState.loaded && !uiState.isUpdatePopupShown) {
             showUpdateDialog = true
         }
     }
-
-//    LaunchedEffect(uiState.days) {
-//        setDrawerContent {
-//            DrawerContent(uiState, viewModel, drawerState, scope)
-//        }
-//    }
 
     if (showUpdateDialog) {
         UpdateDialog {
@@ -178,17 +196,22 @@ fun MainScreen(
     }
 
     if (uiState.isDatePickerShown) {
-        val selectedDate = datePickerState.selectedDateMillis?.let {
-            Instant.ofEpochMilli(it)
-                .atZone(java.time.ZoneOffset.UTC)
-                .toLocalDate()
+        val format = remember { DateTimeFormatter.ofPattern("dd_MM_uuuu", Locale.ROOT) }
+        val chosenDates = remember(uiState.days) { uiState.days.mapTo(hashSetOf()) { it.second } }
+        val currentDates by androidx.compose.runtime.rememberUpdatedState(chosenDates)
+        val selectable = remember {
+            object : SelectableDates {
+                override fun isSelectableDate(utcTimeMillis: Long): Boolean {
+                    val date = Instant.ofEpochMilli(utcTimeMillis).atZone(java.time.ZoneOffset.UTC).toLocalDate()
+                    return date.isAfter(LocalDate.now()) && date.format(format) !in currentDates
+                }
+            }
         }
+        val datePickerState = rememberDatePickerState(selectableDates = selectable)
         DatePickerDialog(
             onDismissRequest = { viewModel.hideDatePicker() },
             confirmButton = {
-                val isEnabled = if (uiState.days.isNotEmpty()) { !chosenDates.any {
-                    LocalDate.parse(it, DateTimeFormatter.ofPattern("dd_MM_yyyy", LocalLocale.current.platformLocale)) == selectedDate } }
-                    else true
+                val isEnabled = datePickerState.selectedDateMillis?.let(selectable::isSelectableDate) == true
 
                 AnimatedElevatedButton(
                     onClick = {
@@ -197,10 +220,7 @@ fun MainScreen(
                                 .atZone(java.time.ZoneOffset.UTC)
                                 .toLocalDate()
 
-                            val dayDate = date.format(
-                                DateTimeFormatter.ofPattern("dd_MM_yyyy", Locale.getDefault())
-                            )
-
+                            val dayDate = date.format(format)
                             viewModel.selectDate(dayDate)
                             viewModel.getDateFromPicker(dayDate)
                             viewModel.hideDatePicker()
@@ -220,108 +240,100 @@ fun MainScreen(
                 }
             }
         ) {
-            DatePicker(state = datePickerState)
+            DatePicker(state = datePickerState, dateFormatter = rememberDatePickerLabelFormatter())
         }
     }
 
-    Row(modifier.fillMaxSize()) {
-        if (isTablet(context)) {
-            Column(Modifier.width(272.dp)) {
-                PlanifyDrawerTitle()
-                LazyColumn(Modifier.weight(1f)) {
-                    item {
-                        DaysList(viewModel) {
-                            viewModel.selectDate(it)
-                            scope.launch {
-                                drawerState.close()
-                                viewModel.setIsDaysListEditing(false)
-                            }
-                        }
+    Box(modifier.fillMaxSize().then(screenGestures)) {
+        val progress = historyTransition.animateFloat(
+            transitionSpec = { tween(ScreenTransitionMillis) }, label = "history"
+        ) { if (it) 1f else 0f }
+        val showPager = !historyTransition.currentState || !historyTransition.targetState
+        val focusManager = LocalFocusManager.current
+        LaunchedEffect(isHistoryShown) {
+            if (isHistoryShown) focusManager.clearFocus()
+        }
+        // Keep the pager composed, but never place it behind the settled history.
+        Box(Modifier.fillMaxSize()
+            .then(if (showPager) Modifier else Modifier.clearAndSetSemantics {})
+            .layout { measurable, constraints ->
+                val pager = if (showPager) measurable.measure(constraints) else null
+                layout(constraints.maxWidth, constraints.maxHeight) {
+                    pager?.placeWithLayer(0, 0) {
+                        translationX = -progress.value * (size.width / 7f)
+                        alpha = 1f - progress.value
                     }
                 }
-                DrawerActions(uiState, viewModel)
-            }
+            }) {
+            MainPager(context, viewModel, pagerState, isActive && !isHistoryShown, boundarySwipe)
         }
-
-        Column(Modifier.weight(1f)) {
-            TopBar(uiState, drawerState, scope, isHistoryShown) {
-                isHistoryShown = !isHistoryShown
-            }
-
-            Surface(color = Color.Transparent) {
-                AnimatedContent(
-                    targetState = isHistoryShown,
-                    transitionSpec = {
-                        if (targetState) {
-                            (slideInHorizontally { it } + fadeIn()) togetherWith
-                                (slideOutHorizontally { -it } + fadeOut())
-                        } else {
-                            (slideInHorizontally { -it } + fadeIn()) togetherWith
-                                (slideOutHorizontally { it } + fadeOut())
-                        }
-                    },
-                    label = "HistoryTransition"
-                ) { showHistory ->
-                    if (showHistory) HistoryScreen()
-                    else TabsBar(context, viewModel, uiState, pagerState)
-                }
+        if (historyTransition.currentState || historyTransition.targetState) {
+            Box(Modifier.fillMaxSize().graphicsLayer {
+                translationX = (1f - progress.value) * (size.width / 7f)
+                alpha = progress.value
+            }) {
+                HistoryScreen()
             }
         }
     }
 }
 
 @Composable
-fun DrawerContent(
+internal fun TabletDaysPanel(uiState: PlansScreenUiState, viewModel: PlansScreenViewModel) {
+    Column(Modifier.width(PlanifyDrawerWidth).fillMaxHeight().background(MaterialTheme.colorScheme.background)) {
+        PlanifyDrawerTitle()
+        DaysList(uiState, Modifier.weight(1f), onRemoveDay = { viewModel.removeDay(it) }) {
+            viewModel.selectDate(it)
+            viewModel.setIsDaysListEditing(false)
+        }
+        DrawerActions(uiState, viewModel)
+    }
+}
+
+@Composable
+internal fun DrawerContent(
     uiState: PlansScreenUiState,
     viewModel: PlansScreenViewModel,
-    drawerState: DrawerState,
-    scope: CoroutineScope
+    drawerState: AnchoredDraggableState<DrawerValue>,
+    onClose: () -> Unit
 ) {
     LaunchedEffect(drawerState, viewModel) {
-        snapshotFlow { drawerState.currentValue to drawerState.targetValue }.collect { (_, target) ->
-            if (target == androidx.compose.material3.DrawerValue.Closed) {
-                viewModel.setIsDaysListEditing(false)
-            }
-        }
+        snapshotFlow { drawerState.settledValue == DrawerValue.Closed && !drawerState.isAnimationRunning }
+            .collect { closed -> if (closed) viewModel.setIsDaysListEditing(false) }
     }
-    var drawerWidth by remember { mutableIntStateOf(0) }
     val visible by remember(drawerState) {
-        derivedStateOf {
-            drawerState.currentValue != androidx.compose.material3.DrawerValue.Closed ||
-                drawerState.targetValue != androidx.compose.material3.DrawerValue.Closed ||
-                (drawerWidth > 0 && drawerState.currentOffset > -drawerWidth + 1f)
+        derivedStateOf { drawerState.offset.isFinite() && drawerState.offset > drawerState.anchors.positionOf(DrawerValue.Closed) }
+    }
+    // Build the title, controls and list on separate frames. A gesture
+    // always wins, even if it starts before data has loaded.
+    var prepared by remember { mutableIntStateOf(0) }
+    LaunchedEffect(visible, uiState.loaded) {
+        if (visible) prepared = 3
+        if (!uiState.loaded) return@LaunchedEffect
+        while (prepared < 3) {
+            androidx.compose.runtime.withFrameNanos { }
+            prepared++
         }
     }
-    Column(modifier = Modifier
-        .fillMaxHeight()
-        .background(MaterialTheme.colorScheme.surface)
-        .then(if (visible) Modifier.snowfall() else Modifier)
-        .onSizeChanged { drawerWidth = it.width }
-        .systemBarsPadding()
-        .width(272.dp)
+    ModalDrawerSheet(
+        modifier = Modifier.width(PlanifyDrawerWidth),
+        drawerShape = androidx.compose.ui.graphics.RectangleShape,
+        drawerContainerColor = MaterialTheme.colorScheme.surface,
+        drawerTonalElevation = 0.dp,
+        windowInsets = WindowInsets.systemBars
     ) {
-        if (!visible) return@Column
+        if (!visible && prepared == 0) return@ModalDrawerSheet
         PlanifyDrawerTitle()
 
-        LazyColumn(
-            modifier = Modifier.weight(1f)
-        ) {
-            item {
-                DaysList(
-                    viewModel,
-                    {
-                        scope.launch {
-                            if (!uiState.isDaysListEditing) {
-                                viewModel.selectDate(it)
-                                drawerState.close()
-                            }
-                        }
-                    }
-                )
+        if (!visible && prepared < 3) Spacer(Modifier.weight(1f))
+        else DaysList(uiState, Modifier.weight(1f), onRemoveDay = { viewModel.removeDay(it) }) {
+            if (!uiState.isDaysListEditing) {
+                viewModel.selectDate(it)
+                onClose()
             }
         }
 
-        DrawerActions(uiState, viewModel)
+        if (visible || prepared >= 2) DrawerActions(uiState, viewModel)
     }
 }
 
@@ -382,8 +394,11 @@ private fun PlanifyTitle() {
             Text("y", fontSize = 22.sp, fontWeight = FontWeight.Bold, color = color)
             Image(
                 painterResource(R.drawable.christmas_hat), contentDescription = null,
-                modifier = Modifier.size(20.dp).align(Alignment.TopCenter).offset(2.dp, (-5).dp)
-                    .graphicsLayer { scaleX = -1f }.rotate(-20f)
+                modifier = Modifier.size(20.dp).align(Alignment.TopCenter).offset(y = (-4).dp)
+                    .graphicsLayer {
+                        scaleX = -1f
+                        rotationZ = 20f
+                    }
             )
         }
     }
@@ -403,8 +418,18 @@ private fun PlanifyTitle() {
 fun UpdateDialog(onClickOrDismiss: () -> Unit) {
     AlertDialog(
         onDismissRequest = onClickOrDismiss,
-        title = { ChangelogTitle() },
-        text = { ChangelogContent() },
+        modifier = Modifier.widthIn(max = 520.dp).fillMaxWidth(0.92f),
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+        title = {
+            val title = stringResource(R.string.changelog_dialog_title)
+            Text(if (LocalSeasonalEffects.current) "🎄 $title" else title)
+        },
+        text = {
+            Text(
+                text = stringResource(R.string.changelog_body),
+                modifier = Modifier.verticalScroll(rememberScrollState())
+            )
+        },
         confirmButton = {
             AnimatedTextButton(onClick = onClickOrDismiss) {
                 Text(stringResource(R.string.button_got_it))
@@ -413,32 +438,14 @@ fun UpdateDialog(onClickOrDismiss: () -> Unit) {
     )
 }
 
-@Composable
-internal fun ChangelogTitle() {
-    val title = stringResource(R.string.changelog_dialog_title)
-    Text(if (LocalSeasonalEffects.current) "🎄 $title" else title)
-}
+private enum class UpdateButtonStage { DOWNLOAD, PROGRESS, INSTALL }
 
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-internal fun ChangelogContent() {
-    val seasonal = LocalSeasonalEffects.current
-    LazyColumn {
-        item { Text(CHANGELOG) }
-        if (seasonal) item {
-            AsyncImage(
-                model = "https://i.pinimg.com/736x/26/90/2d/26902dc92d66500f3bab3f602d3fe4f2.jpg",
-                contentDescription = null,
-                modifier = Modifier.fillMaxWidth()
-            )
-        }
-    }
-}
-
-@Composable
-fun UpdateLabel() {
+fun UpdateLabel(fullWidth: Boolean = false) {
     val context = LocalContext.current
     val updateDownloadedMessage = stringResource(R.string.toast_update_downloaded)
-    var isUpdateAvailable by rememberSaveable { mutableStateOf(false) }
+    var isUpdateAvailable by remember { mutableStateOf(false) }
     val updateScope = rememberCoroutineScope()
     var isDownloading by remember { mutableStateOf(false) }
     var dlProgress by remember { mutableIntStateOf(0) }
@@ -446,14 +453,27 @@ fun UpdateLabel() {
 
     LaunchedEffect(Unit) {
         kotlinx.coroutines.delay(800)
-        isUpdateAvailable = checkUpdates(context)
+        val downloaded = findDownloadedUpdate(context)
+        if (downloaded != null) {
+            apk = downloaded
+            dlProgress = 100
+            isUpdateAvailable = true
+        } else {
+            isUpdateAvailable = checkUpdates(context)
+        }
     }
 
-    if (isUpdateAvailable) {
+    val stage = when {
+        isDownloading -> UpdateButtonStage.PROGRESS
+        dlProgress >= 100 -> UpdateButtonStage.INSTALL
+        else -> UpdateButtonStage.DOWNLOAD
+    }
+
+    AnimatedVisibility(visible = isUpdateAvailable, enter = fadeIn(tween(120)), exit = fadeOut()) {
         Column {
             AnimatedTonalButton(
                 onClick = {
-                    if (dlProgress < 100f && !isDownloading) {
+                    if (dlProgress < 100 && !isDownloading) {
                         isDownloading = true
                         updateScope.launch {
                             try {
@@ -475,7 +495,7 @@ fun UpdateLabel() {
                                 }
                             }
                         }
-                    } else if (dlProgress >= 100f && !isDownloading) {
+                    } else if (dlProgress >= 100 && !isDownloading) {
                         installApk(context, apk)
                     }
                 },
@@ -483,59 +503,63 @@ fun UpdateLabel() {
                 contentPadding = PaddingValues(0.dp),
                 modifier = Modifier
                     .padding(
-                        horizontal = animateDpAsState(if (isDownloading) 32.dp else 16.dp).value,
+                        horizontal = if (fullWidth) 0.dp else animateDpAsState(if (isDownloading) 32.dp else 16.dp).value,
                         vertical = 0.dp
                     )
                     .fillMaxWidth()
                     .height(56.dp)
             ) {
-                AnimatedVisibility(
-                    visible = dlProgress < 100f && !isDownloading,
-                    exit = fadeOut() + shrinkVertically(shrinkTowards = Alignment.Bottom)
-                ) {
-                    Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
-                        Text(stringResource(R.string.button_download_update))
-                    }
-                }
-                AnimatedVisibility(
-                    visible = dlProgress >= 100f && !isDownloading,
-                    enter = fadeIn() + expandVertically(expandFrom = Alignment.Top),
-                ) {
-                    Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
-                        Text(stringResource(R.string.button_click_to_update))
-                    }
-                }
-                AnimatedVisibility(
-                    visible = isDownloading,
-                    enter = fadeIn() + expandVertically(expandFrom = Alignment.Top),
-                    exit = fadeOut() + shrinkVertically(shrinkTowards = Alignment.Bottom)
-                ) {
-                    Row(
-                        horizontalArrangement = Arrangement.Center,
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.fillMaxSize()
-                    ) {
-                        Text(
-                            stringResource(R.string.label_downloading),
-                            color = MaterialTheme.colorScheme.onSecondaryContainer
-                        )
-                        Spacer(modifier = Modifier.size(32.dp))
-                        Text(
-                            "$dlProgress%",
-                            color = MaterialTheme.colorScheme.onSecondaryContainer,
-                            fontWeight = FontWeight.Bold
-                        )
-                        Spacer(modifier = Modifier.size(8.dp))
-                        CircularProgressIndicator(
-                            progress = { dlProgress / 100f },
-                            color = MaterialTheme.colorScheme.onSecondaryContainer,
-                            trackColor = MaterialTheme.colorScheme.surface,
-                            modifier = Modifier.size(32.dp)
-                        )
+                AnimatedContent(
+                    targetState = stage,
+                    modifier = Modifier.fillMaxSize().clipToBounds(),
+                    transitionSpec = {
+                        val fadeSpec = tween<Float>(ScreenTransitionMillis)
+                        val incoming = slideInVertically(tween(ScreenTransitionMillis)) { it } + fadeIn(fadeSpec)
+                        val outgoing = slideOutVertically(tween(ScreenTransitionMillis)) { -it } + fadeOut(fadeSpec)
+                        (incoming togetherWith outgoing).using(null)
+                    },
+                    label = "updateButtonStage"
+                ) { currentStage ->
+                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        when (currentStage) {
+                            UpdateButtonStage.DOWNLOAD -> Text(stringResource(R.string.button_download_update))
+                            UpdateButtonStage.INSTALL -> Text(stringResource(R.string.button_click_to_update))
+                            UpdateButtonStage.PROGRESS -> UpdateProgress(dlProgress)
+                        }
                     }
                 }
             }
             Spacer(Modifier.size(12.dp))
         }
+    }
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun UpdateProgress(progress: Int) {
+    val textMeasurer = rememberTextMeasurer()
+    val percentStyle = LocalTextStyle.current.copy(fontWeight = FontWeight.Bold, fontFeatureSettings = "tnum")
+    val percentWidth = with(LocalDensity.current) {
+        textMeasurer.measure("100%", style = percentStyle, maxLines = 1).size.width.toDp()
+    }
+    val color = MaterialTheme.colorScheme.onSecondaryContainer
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(stringResource(R.string.label_downloading), color = color)
+        Spacer(Modifier.width(32.dp))
+        Text(
+            "$progress%",
+            modifier = Modifier.width(percentWidth),
+            color = color,
+            style = percentStyle,
+            textAlign = TextAlign.End,
+            maxLines = 1
+        )
+        Spacer(Modifier.width(8.dp))
+        CircularWavyProgressIndicator(
+            progress = { progress / 100f },
+            color = color,
+            trackColor = MaterialTheme.colorScheme.surface,
+            modifier = Modifier.size(32.dp)
+        )
     }
 }

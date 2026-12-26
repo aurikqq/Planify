@@ -8,6 +8,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.unit.IntOffset
@@ -25,7 +26,10 @@ internal class CardPlacement {
     private val move = tween<IntOffset>(CardMotionMillis)
 
     // During a resize, the measured card heights already animate every neighboring position.
-    val spec get() = if (cards.keys.any { !it.isIdle }) null else move
+    // Lazy lists add and remove idle rows while scrolling. Only a change in the
+    // animation status should invalidate the placement spec of neighboring rows.
+    private val resizing = derivedStateOf { cards.keys.any { !it.isIdle } }
+    val spec get() = if (resizing.value) null else move
 
     @Composable
     fun Track(expanded: MutableTransitionState<Boolean>) {

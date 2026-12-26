@@ -23,8 +23,8 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.rememberDatePickerState
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -33,7 +33,8 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.produceState
@@ -58,7 +59,6 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
-import com.aurikqq.planify.components.PlansUnit
 import com.aurikqq.planify.viewmodels.HistoryScreenViewModel
 import com.aurikqq.planify.viewmodels.HistoryScreenViewModelFactory
 import com.aurikqq.planify.viewmodels.PlansScreenViewModel
@@ -76,17 +76,17 @@ import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun SummaryScreen(repo: Repository, plansViewModel: PlansScreenViewModel) {
+internal fun SummaryScreen(repo: Repository, plansViewModel: PlansScreenViewModel, controls: SummaryControls? = null) {
     val historyViewModel: HistoryScreenViewModel = viewModel(factory = HistoryScreenViewModelFactory(repo))
     val historyState by historyViewModel.uiState.collectAsState()
-    val plansState by plansViewModel.uiState.collectAsState()
+    val plansState by plansViewModel.navigationState.collectAsState(plansViewModel.uiState.value)
     val anchor = remember { LocalDate.now() }
     val today = remember(plansState.currentDate) {
-        runCatching { LocalDate.parse(plansState.currentDate, DateTimeFormatter.ofPattern("dd_MM_yyyy", Locale.getDefault())) }.getOrDefault(LocalDate.now())
+        runCatching { LocalDate.parse(plansState.currentDate, DateTimeFormatter.ofPattern("dd_MM_uuuu", Locale.ROOT)) }.getOrDefault(LocalDate.now())
     }
     val listState = rememberLazyListState(initialFirstVisibleItemIndex = SUMMARY_TODAY_INDEX)
     val scope = rememberCoroutineScope()
-    val storageFormatter = remember { DateTimeFormatter.ofPattern("dd_MM_yyyy", Locale.getDefault()) }
+    val storageFormatter = remember { DateTimeFormatter.ofPattern("dd_MM_uuuu", Locale.ROOT) }
     val locale = LocalLocale.current.platformLocale
     val dateFormatter = remember(locale) {
         val pattern = android.text.format.DateFormat.getBestDateTimePattern(locale, "EEEEdMMMM")
@@ -114,20 +114,25 @@ fun SummaryScreen(repo: Repository, plansViewModel: PlansScreenViewModel) {
     }
     var viewportTop by remember { mutableStateOf(0f) }
     var screenHeight by remember { mutableStateOf(0f) }
-    var revision by remember { mutableIntStateOf(0) }
-    var showDatePicker by remember { mutableStateOf(false) }
-    val datePickerState = rememberDatePickerState(initialSelectedDateMillis = today.atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli())
-    val history by produceState(emptyMap<LocalDate, Pair<String, String>>(), historyState.plansList) {
-        value = withContext(Dispatchers.Default) {
-            historyState.plansList.mapNotNull { entry ->
-                runCatching { LocalDate.parse(repo.reformatHistoryDate(entry.second), storageFormatter) to entry }.getOrNull()
-            }.asReversed().toMap()
+    val owner by repo.accountChanged.collectAsState()
+    if (owner != plansState.email) return
+    val visiblePlans = remember(repo, owner) { mutableMapOf<String, MutableSet<MutableState<String>>>() }
+    DisposableEffect(repo, owner) {
+        val stop = repo.observePlanDates(owner) { date ->
+            visiblePlans[date]?.let { subscribers ->
+                val updated = repo.getPlansForDate(date)
+                subscribers.forEach { it.value = updated }
+            }
         }
+        onDispose { stop() }
     }
+    var extra by rememberSaveable(owner) { mutableStateOf(emptyMap<Int, Int>()) }
+    val sections = remember(extra) { CardSections(Int.MAX_VALUE, extra) }
+    val cache = remember(owner) { android.util.LruCache<String, CardLines>(8) }
+    var showDatePicker by remember { mutableStateOf(false) }
+    var pickedMillis by remember { mutableStateOf<Long?>(null) }
+    val history = if (historyState.email == plansState.email) historyState.byDate else emptyMap()
     val listedPlans = remember(plansState.days) { plansState.days.associate { it.second to it.first } }
-    LaunchedEffect(repo) {
-        repo.plansUpdatedFlow.collect { revision++ }
-    }
     LaunchedEffect(maxLag) {
         val spring = SummaryCurveSpring(maxLag)
         while (true) {
@@ -145,19 +150,26 @@ fun SummaryScreen(repo: Repository, plansViewModel: PlansScreenViewModel) {
         }
     }
 
+    val chooseDate = { showDatePicker = true }
+    val goToToday: () -> Unit = {
+        val target = (SUMMARY_TODAY_INDEX.toLong() + ChronoUnit.DAYS.between(anchor, today)).toInt()
+        val dotOffset = with(density) { 23.dp.toPx() }
+        val centerOffset = (viewportTop + dotOffset - screenHeight / 2f).toInt()
+        scope.launch { listState.animateScrollToItem(sections.start(target), scrollOffset = centerOffset) }
+    }
+    val latestToday = androidx.compose.runtime.rememberUpdatedState(goToToday)
+    DisposableEffect(controls) {
+        controls?.chooseDate = chooseDate
+        controls?.goToToday = { latestToday.value() }
+        onDispose {
+            controls?.chooseDate = null
+            controls?.goToToday = null
+        }
+    }
+
     Column(Modifier.fillMaxSize()) {
-        ScreenTopBar(stringResource(R.string.summary_title)) {
-            IconButton(onClick = { showDatePicker = true }) {
-                Icon(Icons.Default.DateRange, stringResource(R.string.summary_choose_date))
-            }
-            TextButton(onClick = {
-                val target = (SUMMARY_TODAY_INDEX.toLong() + ChronoUnit.DAYS.between(anchor, today)).toInt()
-                val dotOffset = with(density) { 23.dp.toPx() }
-                val centerOffset = (viewportTop + dotOffset - screenHeight / 2f).toInt()
-                scope.launch { listState.animateScrollToItem(target, scrollOffset = centerOffset) }
-            }) {
-                Text(stringResource(R.string.summary_today))
-            }
+        if (controls == null) ScreenTopBar(stringResource(R.string.summary_title)) {
+            SummaryToolbarActions(chooseDate, goToToday)
         }
         val lineColor = MaterialTheme.colorScheme.primary
         Box(Modifier.fillMaxSize()) {
@@ -166,15 +178,36 @@ fun SummaryScreen(repo: Repository, plansViewModel: PlansScreenViewModel) {
             screenHeight = it.findRootCoordinates().size.height.toFloat()
         },
             contentPadding = PaddingValues(start = 12.dp, end = 12.dp, bottom = 112.dp)) {
-            items(count = Int.MAX_VALUE, key = { it }) { index ->
-                val date = summaryDate(anchor, index)
-                val formattedDate = date.format(storageFormatter)
+            items(count = sections.size, key = { slot ->
+                val index = sections.index(slot)
+                (index.toLong() shl 32) + (slot - sections.start(index))
+            }) { slot ->
+                val index = sections.index(slot)
+                val part = slot - sections.start(index)
+                val date = remember(anchor, index) { summaryDate(anchor, index) }
+                val formattedDate = remember(date, storageFormatter) { date.format(storageFormatter) }
                 val archived = history[date]
-                val stored = remember(formattedDate, revision, listedPlans) {
-                    val localPlans = repo.getPlansForDate(formattedDate)
-                    if (!repo.havePlansForDate(formattedDate)) localPlans.ifBlank { listedPlans[formattedDate] ?: "" } else localPlans
+                val local = remember(visiblePlans, owner, formattedDate) {
+                    mutableStateOf(repo.getPlansForDate(formattedDate))
                 }
+                DisposableEffect(owner, formattedDate, local) {
+                    val subscribers = visiblePlans.getOrPut(formattedDate) { mutableSetOf() }
+                    subscribers.add(local)
+                    onDispose {
+                        subscribers.remove(local)
+                        if (subscribers.isEmpty()) visiblePlans.remove(formattedDate)
+                    }
+                }
+                val stored = local.value.ifBlank { listedPlans[formattedDate].orEmpty() }
                 val plans = summaryPlans(date, today, stored, archived?.first)
+                val lines = remember(plans, cache) {
+                    cache.get(plans) ?: CardLines(plans).also { cache.put(plans, it) }
+                }
+                if ((extra[index] ?: 0) != lines.extra) SideEffect {
+                    extra = if (lines.extra == 0) extra - index else extra + (index to lines.extra)
+                }
+                if (part > lines.extra) return@items
+                val last = part == lines.extra
                 val prefix = plansState.plansPrefix.ifEmpty { repo.getPlansPrefix() }
                 val textColor = when {
                     date == today -> MaterialTheme.colorScheme.primary
@@ -183,15 +216,17 @@ fun SummaryScreen(repo: Repository, plansViewModel: PlansScreenViewModel) {
                 }
                 Row(Modifier.fillMaxWidth()) {
                     Spacer(Modifier.width(64.dp))
-                    Column(Modifier.weight(1f).padding(start = 4.dp, bottom = 16.dp)) {
-                        val formatted = date.format(if (date.year == today.year) dateFormatter else dateFormatterWithYear)
+                    Column(Modifier.weight(1f).padding(start = 4.dp, bottom = if (last) 16.dp else 0.dp)) {
+                        val formatted = remember(date, today.year, locale) {
+                            date.formatDateLabel(if (date.year == today.year) dateFormatter else dateFormatterWithYear)
+                        }
                         val dateLabel = when (date) {
                             today -> stringResource(R.string.summary_today_date, formatted)
                             today.minusDays(1) -> stringResource(R.string.summary_yesterday_date, formatted)
                             today.plusDays(1) -> stringResource(R.string.summary_tomorrow_date, formatted)
                             else -> formatted
                         }
-                        Text(dateLabel, modifier = Modifier.padding(top = 8.dp, bottom = 8.dp),
+                        if (part == 0) Text(dateLabel, modifier = Modifier.padding(top = 8.dp, bottom = 8.dp),
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = if (date == today) FontWeight.Bold else FontWeight.Medium,
                             color = textColor)
@@ -199,23 +234,11 @@ fun SummaryScreen(repo: Repository, plansViewModel: PlansScreenViewModel) {
                             Text(stringResource(R.string.summary_no_plans), modifier = Modifier.padding(start = 4.dp, bottom = 4.dp),
                                 color = MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.bodyMedium)
                         } else {
-                            Card(Modifier.fillMaxWidth(), elevation = CardDefaults.cardElevation(2.dp)) {
-                                Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
-                                    plans.lines().forEachIndexed { lineIndex, line ->
-                                        val trimmed = line.trimStart()
-                                        if (trimmed.isNotBlank()) {
-                                            if (prefix.isNotEmpty() && trimmed.startsWith(prefix)) {
-                                                val done = trimmed.startsWith("$prefix*")
-                                                val text = trimmed.removePrefix(if (done) "$prefix*" else prefix).trim()
-                                                PlansUnit(isDone = done, text = text, onClick = {
-                                                    if ((date.isBefore(today) || stored.isBlank()) && archived != null)
-                                                        historyViewModel.toggleHistoryPlanCompletion(archived.second, lineIndex)
-                                                    else plansViewModel.toggleSummaryPlanCompletion(formattedDate, lineIndex, stored)
-                                                })
-                                            } else Text(line, color = MaterialTheme.colorScheme.onSurface,
-                                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp))
-                                        }
-                                    }
+                            CardSection(part == 0, last, summary = true) {
+                                lines.Rows(part, prefix, plainWhenEmpty = true) { lineIndex ->
+                                    if ((date.isBefore(today) || stored.isBlank()) && archived != null)
+                                        historyViewModel.toggleHistoryPlanCompletion(archived.second, lineIndex)
+                                    else plansViewModel.toggleSummaryPlanCompletion(formattedDate, lineIndex, stored)
                                 }
                             }
                         }
@@ -223,6 +246,8 @@ fun SummaryScreen(repo: Repository, plansViewModel: PlansScreenViewModel) {
                 }
             }
         }
+            val path = remember { Path() }
+            val stroke = remember(density) { Stroke(with(density) { 2.dp.toPx() }) }
             Canvas(Modifier.matchParentSize()) {
                 val layout = listState.layoutInfo
                 if (layout.visibleItemsInfo.isEmpty()) return@Canvas
@@ -230,7 +255,7 @@ fun SummaryScreen(repo: Repository, plansViewModel: PlansScreenViewModel) {
                 val amplitude = 28.dp.toPx()
                 val lag = curveLag
                 fun lineX(y: Float): Float = baseX + summaryCurveOffset(viewportTop + y, screenHeight, lag, amplitude)
-                val path = Path()
+                path.reset()
                 path.moveTo(lineX(0f), 0f)
                 val step = 4.dp.toPx()
                 var y = step
@@ -239,9 +264,10 @@ fun SummaryScreen(repo: Repository, plansViewModel: PlansScreenViewModel) {
                     y += step
                 }
                 path.lineTo(lineX(size.height), size.height)
-                drawPath(path, lineColor, style = Stroke(2.dp.toPx()))
+                drawPath(path, lineColor, style = stroke)
                 val dotOffset = 23.dp.toPx()
                 layout.visibleItemsInfo.forEach { item ->
+                    if (item.index != sections.start(sections.index(item.index))) return@forEach
                     val dotY = item.offset - layout.viewportStartOffset + dotOffset
                     if (dotY in 0f..size.height) {
                         drawCircle(lineColor, 5.dp.toPx(), Offset(lineX(dotY), dotY))
@@ -251,6 +277,12 @@ fun SummaryScreen(repo: Repository, plansViewModel: PlansScreenViewModel) {
         }
     }
     if (showDatePicker) {
+        val datePickerState = rememberDatePickerState(
+            initialSelectedDateMillis = pickedMillis ?: today.atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
+        )
+        DisposableEffect(datePickerState) {
+            onDispose { pickedMillis = datePickerState.selectedDateMillis }
+        }
         DatePickerDialog(
             onDismissRequest = { showDatePicker = false },
             confirmButton = {
@@ -259,13 +291,13 @@ fun SummaryScreen(repo: Repository, plansViewModel: PlansScreenViewModel) {
                         val date = Instant.ofEpochMilli(millis).atZone(ZoneOffset.UTC).toLocalDate()
                         val days = ChronoUnit.DAYS.between(anchor, date)
                         val target = (SUMMARY_TODAY_INDEX.toLong() + days).coerceIn(0, Int.MAX_VALUE.toLong() - 1).toInt()
-                        scope.launch { listState.scrollToItem(target) }
+                        scope.launch { listState.scrollToItem(sections.start(target)) }
                     }
                     showDatePicker = false
                 }) { Text(stringResource(R.string.button_done)) }
             },
             dismissButton = { TextButton(onClick = { showDatePicker = false }) { Text(stringResource(R.string.button_cancel)) } }
-        ) { DatePicker(state = datePickerState) }
+        ) { DatePicker(state = datePickerState, dateFormatter = rememberDatePickerLabelFormatter()) }
     }
 
 }

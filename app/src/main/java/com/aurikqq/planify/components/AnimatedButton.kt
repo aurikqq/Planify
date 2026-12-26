@@ -31,7 +31,11 @@ fun AnimatedButton(
     disabledContentColor: Color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f),
     content: @Composable RowScope.() -> Unit
 ) {
-    val container by animateColorAsState(if (enabled) containerColor else disabledContainerColor, label = "buttonContainer")
+    val container by animateColorAsState(
+        targetValue = if (enabled) containerColor
+        else disabledContainerColor.compositeOver(MaterialTheme.colorScheme.background),
+        label = "buttonContainer"
+    )
     val contentCol by animateColorAsState(if (enabled) contentColor else disabledContentColor, label = "buttonContent")
 
     Button(
@@ -97,7 +101,11 @@ fun AnimatedTonalButton(
     disabledContentColor: Color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f),
     content: @Composable RowScope.() -> Unit
 ) {
-    val container by animateColorAsState(if (enabled) containerColor else disabledContainerColor, label = "tonalButtonContainer")
+    val container by animateColorAsState(
+        targetValue = if (enabled) containerColor
+        else disabledContainerColor.compositeOver(MaterialTheme.colorScheme.background),
+        label = "tonalButtonContainer"
+    )
     val contentCol by animateColorAsState(if (enabled) contentColor else disabledContentColor, label = "tonalButtonContent")
 
     FilledTonalButton(

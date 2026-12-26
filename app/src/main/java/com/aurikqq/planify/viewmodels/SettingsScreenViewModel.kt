@@ -43,7 +43,12 @@ internal data class SignInReviewState(
 )
 
 open class SettingsScreenViewModel(private val repo: Repository, initialDarkTheme: Boolean = false) : ViewModel() {
-    private val _uiState = MutableStateFlow(SettingsScreenUiState(isDarkThemeOn = initialDarkTheme, seasonalEffectsEnabled = repo.getSeasonalEffectsEnabled()))
+    private val _uiState = MutableStateFlow(
+        SettingsScreenUiState(
+            isDarkThemeOn = initialDarkTheme,
+            seasonalEffectsEnabled = repo.getSeasonalEffectsEnabled()
+        )
+    )
     val uiState: StateFlow<SettingsScreenUiState> = _uiState.asStateFlow()
 
     val syncConflicts = repo.syncConflicts
@@ -57,8 +62,11 @@ open class SettingsScreenViewModel(private val repo: Repository, initialDarkThem
         viewModelScope.launch { repo.resolveCloudConflicts(useLocal, owner) }
     }
 
+    private val guestCleanup = viewModelScope.launch(Dispatchers.IO) {
+        repo.clearGuestSession()
+    }
+
     init {
-        if (repo.getEmail().isBlank()) FirebaseAuth.getInstance().signOut()
         loadInitialData()
     }
 
@@ -123,6 +131,13 @@ open class SettingsScreenViewModel(private val repo: Repository, initialDarkThem
     fun authenticate(idToken: String) {
         if (_signInReview.value.loading || _signInReview.value.email != null || _uiState.value.isSignedIn) return
         _signInReview.value = SignInReviewState(loading = true)
+        viewModelScope.launch {
+            guestCleanup.join()
+            startAuthentication(idToken)
+        }
+    }
+
+    private fun startAuthentication(idToken: String) {
         val auth = FirebaseAuth.getInstance()
         auth.signInWithCredential(GoogleAuthProvider.getCredential(idToken, null)).addOnCompleteListener { task ->
             val email = if (task.isSuccessful) task.result.user?.email else null

@@ -1,5 +1,6 @@
 package com.aurikqq.planify
 
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageInfo
@@ -13,7 +14,9 @@ import android.provider.Settings
 import android.util.Log
 import androidx.core.content.FileProvider
 import androidx.core.net.toUri
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -24,9 +27,43 @@ import java.io.FileOutputStream
 import java.io.IOException
 import kotlin.math.round
 
-private val updateClient = OkHttpClient.Builder().callTimeout(2, TimeUnit.MINUTES).build()
+private val updateClient by lazy { OkHttpClient.Builder().callTimeout(2, TimeUnit.MINUTES).build() }
 private val updateCheckLock = Mutex()
+private val updateFileLock = Mutex()
 private val lastVersionCheck = mutableMapOf<Boolean, Pair<Long, String>>()
+
+private fun downloadedUpdateFile(context: Context): File? =
+    context.getExternalFilesDir(null)?.let { File(it, "update.apk") }
+
+internal suspend fun findDownloadedUpdate(context: Context): File? = withContext(Dispatchers.IO) {
+    updateFileLock.withLock {
+        downloadedUpdateFile(context)?.takeIf { isCompatibleUpdate(context, it) }
+    }
+}
+
+class UpdateInstalledReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        if (intent.action != Intent.ACTION_MY_PACKAGE_REPLACED) return
+        val result = goAsync()
+        CoroutineScope(Dispatchers.IO).launch {
+            try {
+                updateFileLock.withLock {
+                    val apk = downloadedUpdateFile(context) ?: return@withLock
+                    val versionComparison = compareUpdateVersion(context, apk) ?: return@withLock
+                    if (versionComparison <= 0 && !apk.delete()) {
+                        Log.w("Updater", "Could not delete the installed update APK")
+                    }
+                }
+            } catch (e: PackageManager.NameNotFoundException) {
+                Log.w("Updater", "Could not verify the installed version", e)
+            } catch (e: SecurityException) {
+                Log.w("Updater", "Could not access the downloaded APK", e)
+            } finally {
+                result.finish()
+            }
+        }
+    }
+}
 
 suspend fun getLatestVersion(includePrereleases: Boolean = false): String = updateCheckLock.withLock {
     val now = android.os.SystemClock.elapsedRealtime()
@@ -118,9 +155,8 @@ suspend fun downloadApk(context: Context, onProgress: (Float) -> Unit): File =
         }
         if (candidates.isEmpty()) throw IOException("No APK asset found in release")
 
-        val directory = context.getExternalFilesDir(null) ?: throw IOException("No update storage")
-        val temporary = File.createTempFile("planify-update-part-", ".apk", directory)
-        val apk = File(directory, "update.apk")
+        val apk = downloadedUpdateFile(context) ?: throw IOException("No update storage")
+        val temporary = File.createTempFile("planify-update-part-", ".apk", apk.parentFile)
         try {
             val ordered = candidates.distinct().sortedBy { (name, _) ->
                 when {
@@ -156,7 +192,9 @@ suspend fun downloadApk(context: Context, onProgress: (Float) -> Unit): File =
                     if (total > 0 && bytesLoaded != total) throw IOException("Incomplete APK")
                 }
                 if (isCompatibleUpdate(context, temporary)) {
-                    java.nio.file.Files.move(temporary.toPath(), apk.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+                    updateFileLock.withLock {
+                        java.nio.file.Files.move(temporary.toPath(), apk.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+                    }
                     return@withContext apk
                 }
             }
@@ -168,21 +206,26 @@ suspend fun downloadApk(context: Context, onProgress: (Float) -> Unit): File =
 
 class IncompatibleUpdateException : IOException("No release APK has the installed package and signing certificate")
 
+fun isCompatibleUpdate(context: Context, apk: File): Boolean =
+    (compareUpdateVersion(context, apk) ?: 0) > 0
+
 @Suppress("DEPRECATION")
-fun isCompatibleUpdate(context: Context, apk: File): Boolean {
-    if (!apk.isFile) return false
+private fun compareUpdateVersion(context: Context, apk: File): Int? {
+    if (!apk.isFile) return null
     val manager = context.packageManager
     val flags = if (Build.VERSION.SDK_INT >= 28) PackageManager.GET_SIGNING_CERTIFICATES else PackageManager.GET_SIGNATURES
     val installed = manager.getPackageInfo(context.packageName, flags)
-    val candidate = manager.getPackageArchiveInfo(apk.absolutePath, flags) ?: return false
+    val candidate = manager.getPackageArchiveInfo(apk.absolutePath, flags) ?: return null
     fun version(info: PackageInfo): Long =
         if (Build.VERSION.SDK_INT >= 28) info.longVersionCode else info.versionCode.toLong()
     fun signers(info: PackageInfo) =
         if (Build.VERSION.SDK_INT >= 28) info.signingInfo?.apkContentsSigners.orEmpty().toSet()
         else info.signatures.orEmpty().toSet()
     val currentSigners = signers(installed)
-    return candidate.packageName == context.packageName && version(candidate) > version(installed) &&
-        currentSigners.isNotEmpty() && signers(candidate) == currentSigners
+    if (candidate.packageName != context.packageName || currentSigners.isEmpty() || signers(candidate) != currentSigners) {
+        return null
+    }
+    return version(candidate).compareTo(version(installed))
 }
 
 fun installApk(context: Context, apk: File?): Boolean {

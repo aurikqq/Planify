@@ -1,6 +1,7 @@
 package com.aurikqq.planify
 
 import android.content.Context
+import com.aurikqq.planify.viewmodels.PlansScreenViewModel
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -23,8 +24,10 @@ import com.aurikqq.planify.components.CardMotionMillis
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
@@ -39,9 +42,17 @@ import java.util.UUID
 internal const val ACTIVITIES_KEY = "activities_list"
 
 class ActivitiesStorage(private val prefs: android.content.SharedPreferences) {
+    private var cachedJson: String? = null
+    private var cachedList = emptyList<ActivityDefinition>()
+
+    @Synchronized
     fun getActivities(): List<ActivityDefinition> {
-        val array = JSONArray(prefs.getString(ACTIVITIES_KEY, "[]") ?: "[]")
-        return (0 until array.length()).map { decodeActivity(array.getJSONObject(it)) }
+        val raw = prefs.getString(ACTIVITIES_KEY, "[]") ?: "[]"
+        if (cachedJson == raw) return cachedList
+        val array = JSONArray(raw)
+        cachedList = (0 until array.length()).map { decodeActivity(array.getJSONObject(it)) }
+        cachedJson = raw
+        return cachedList
     }
 
     fun saveActivities(activities: List<ActivityDefinition>) {
@@ -73,12 +84,21 @@ internal fun decodeActivity(item: JSONObject): ActivityDefinition {
 }
 
 @Composable
-fun ActivitiesScreen(addAtEnd: Boolean) {
+fun ActivitiesScreen(addAtEnd: Boolean, model: PlansScreenViewModel, showTopBar: Boolean = true) {
     val context = androidx.compose.ui.platform.LocalContext.current
     val repository = (context.applicationContext as PlanifyApp).repository
     val account by repository.accountChanged.collectAsState()
     val activityRevision by repository.activitiesUpdatedFlow.collectAsState()
-    val activities = remember(account, activityRevision) { repository.getActivities() }
+    val activities = androidx.compose.runtime.key(account) {
+        val cached = model.cachedActivities(account, activityRevision)
+        produceState(cached, activityRevision) {
+            val result = model.cachedActivities(account, activityRevision)
+                ?: kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { repository.getActivities() }
+            if (account == repository.accountChanged.value && activityRevision == repository.activitiesUpdatedFlow.value) {
+                value = result
+            }
+        }.value
+    } ?: return
     var editing by remember(account) { mutableStateOf<ActivityDefinition?>(null) }
     var showEditor by remember(account) { mutableStateOf(false) }
     var deleting by remember(account) { mutableStateOf<ActivityDefinition?>(null) }
@@ -91,18 +111,31 @@ fun ActivitiesScreen(addAtEnd: Boolean) {
         }
     }
     Column(Modifier.fillMaxSize()) {
-        ScreenTopBar(stringResource(R.string.label_activities))
-        LazyColumn(
+        if (showTopBar) ScreenTopBar(stringResource(R.string.label_activities))
+        LazyVerticalGrid(
+            columns = GridCells.Fixed(if (isTablet(context)) 2 else 1),
             modifier = Modifier.fillMaxSize(),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 100.dp)
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            contentPadding = PaddingValues(
+                start = 16.dp, end = 16.dp,
+                top = if (activities.isEmpty()) MainTabsHeight + EmptyListTopPadding else 12.dp,
+                bottom = 100.dp
+            )
         ) {
-            if (activities.isEmpty()) item("help") {
-                Icon(Icons.AutoMirrored.Filled.HelpOutline, null,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f))
-                Text(stringResource(R.string.activity_empty), textAlign = TextAlign.Center,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
-                    modifier = Modifier.padding(8.dp))
+            if (activities.isEmpty()) item("help", span = { GridItemSpan(maxLineSpan) }) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth()) {
+                    Icon(Icons.AutoMirrored.Filled.HelpOutline, null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f))
+                    Text(stringResource(R.string.activity_empty), textAlign = TextAlign.Center,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
+                        modifier = Modifier.padding(8.dp))
+                }
+            }
+            if (!addAtEnd) item("add", span = { GridItemSpan(maxLineSpan) }) {
+                Box(
+                    Modifier.animateItem(placementSpec = tween(CardMotionMillis)).fillMaxWidth().padding(vertical = 12.dp),
+                    contentAlignment = Alignment.Center
+                ) { addActivity() }
             }
             if (!addAtEnd) item("add") { Box(Modifier.animateItem(placementSpec = tween(CardMotionMillis)).padding(vertical = 12.dp)) { addActivity() } }
             items(activities, key = { it.id }) { activity ->
@@ -130,7 +163,12 @@ fun ActivitiesScreen(addAtEnd: Boolean) {
                     }
                 }
             }
-            if (addAtEnd) item("add") { Box(Modifier.animateItem(placementSpec = tween(CardMotionMillis)).padding(vertical = 12.dp)) { addActivity() } }
+            if (addAtEnd) item("add", span = { GridItemSpan(maxLineSpan) }) {
+                Box(
+                    Modifier.animateItem(placementSpec = tween(CardMotionMillis)).fillMaxWidth().padding(vertical = 12.dp),
+                    contentAlignment = Alignment.Center
+                ) { addActivity() }
+            }
         }
     }
     fun updateActivity(old: ActivityDefinition, updated: ActivityDefinition, updateSchedule: Boolean) {
@@ -183,10 +221,10 @@ internal fun activityScheduleLabel(activity: ActivityDefinition): String {
     val days = activity.weekdays.mapNotNull { weekdayNames.getOrNull(it - 1) }.map { stringResource(it) }
     val detail = listOfNotNull(
         days.joinToString(", ").ifBlank { null },
-        stringResource(R.string.activity_workdays).takeIf { activity.workdays },
-        stringResource(R.string.activity_weekends).takeIf { activity.weekends },
-        stringResource(R.string.activity_even).takeIf { activity.evenDays },
-        stringResource(R.string.activity_odd).takeIf { activity.oddDays },
+        if (activity.workdays) stringResource(R.string.activity_workdays) else null,
+        if (activity.weekends) stringResource(R.string.activity_weekends) else null,
+        if (activity.evenDays) stringResource(R.string.activity_even) else null,
+        if (activity.oddDays) stringResource(R.string.activity_odd) else null,
         activity.monthDays.takeIf { it.isNotEmpty() }?.let {
             stringResource(R.string.activity_month_days_detail, it.joinToString(", "))
         }

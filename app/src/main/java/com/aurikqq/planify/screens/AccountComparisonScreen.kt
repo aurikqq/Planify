@@ -74,10 +74,14 @@ import com.aurikqq.planify.KEY_TEMP_NOTE_TITLE
 import com.aurikqq.planify.KEY_TEMP_PLANS
 import com.aurikqq.planify.R
 import com.aurikqq.planify.ScreenTopBar
-import com.aurikqq.planify.snowfall
+import com.aurikqq.planify.ScreenTopBarHeight
+import com.aurikqq.planify.SnowfallBackground
+import com.aurikqq.planify.ScreenTransitionMillis
+import com.aurikqq.planify.rememberScreenTransition
 import com.aurikqq.planify.SignInRecords
 import com.aurikqq.planify.SignOutRecords
 import com.aurikqq.planify.activityScheduleLabel
+import com.aurikqq.planify.formatDateLabel
 import com.aurikqq.planify.components.AnimatedButton
 import com.aurikqq.planify.components.PlansUnit
 import com.aurikqq.planify.components.cardCollapse
@@ -237,6 +241,11 @@ internal fun AccountReviewStatusDialog(loading: Boolean, onRetry: () -> Unit, on
 
 @Composable
 internal fun AccountComparisonScreen(guest: AccountRecords, account: AccountRecords, onExit: () -> Unit) {
+    val covered = com.aurikqq.planify.LocalSnowfallCovered.current
+    androidx.compose.runtime.DisposableEffect(covered) {
+        covered.value = true
+        onDispose { covered.value = false }
+    }
     Dialog(
         onDismissRequest = onExit,
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)
@@ -248,58 +257,63 @@ internal fun AccountComparisonScreen(guest: AccountRecords, account: AccountReco
 @Composable
 internal fun AccountComparisonContent(guest: AccountRecords, account: AccountRecords, onExit: () -> Unit) {
     var showAccount by rememberSaveable { mutableStateOf(false) }
+    val pageTransition = rememberScreenTransition(showAccount, backEnabled = true) { showAccount = false }
     var guestExpanded by rememberSaveable { mutableIntStateOf(15) }
     var accountExpanded by rememberSaveable { mutableIntStateOf(15) }
     val guestList = rememberLazyListState()
     val accountList = rememberLazyListState()
 
     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-        AnimatedContent(
-            targetState = showAccount,
-            modifier = Modifier.fillMaxSize().snowfall().safeDrawingPadding(),
-            transitionSpec = {
-                val direction = if (targetState) AnimatedContentTransitionScope.SlideDirection.Left
-                else AnimatedContentTransitionScope.SlideDirection.Right
-                val slideSpec = tween<androidx.compose.ui.unit.IntOffset>(
-                    durationMillis = 420, easing = CubicBezierEasing(0.25f, 0.8f, 0.35f, 1.16f)
-                )
-                slideIntoContainer(direction, slideSpec) togetherWith slideOutOfContainer(direction, slideSpec)
-            },
-            label = "AccountComparisonPage"
-        ) { accountPage ->
-            val listState = if (accountPage) accountList else guestList
-            val records = if (accountPage) account else guest
-            val expanded = if (accountPage) accountExpanded else guestExpanded
-            Column(Modifier.fillMaxSize()) {
-                ScreenTopBar(stringResource(if (accountPage) R.string.account_new else R.string.account_old), underline = true)
-                BoxWithConstraints(Modifier.fillMaxWidth().weight(1f)) {
-                    val stripWidth = maxWidth / 10
-                    Row(Modifier.fillMaxSize()) {
-                        if (accountPage) ComparisonArrow(true, stripWidth, enabled = accountPage == showAccount) {
-                            showAccount = false
-                        }
-                        RecordsList(records, expanded, listState, Modifier.weight(1f)) { section ->
-                            if (accountPage) accountExpanded = accountExpanded xor section
-                            else guestExpanded = guestExpanded xor section
-                        }
-                        if (!accountPage) ComparisonArrow(false, stripWidth, enabled = accountPage == showAccount) {
-                            showAccount = true
+        Box(Modifier.fillMaxSize()) {
+            Box(Modifier.fillMaxSize().safeDrawingPadding()) {
+                SnowfallBackground(Modifier.matchParentSize(), ScreenTopBarHeight, overlay = true)
+                pageTransition.AnimatedContent(
+                    modifier = Modifier.fillMaxSize(),
+                    transitionSpec = {
+                        val direction = if (targetState) AnimatedContentTransitionScope.SlideDirection.Left
+                        else AnimatedContentTransitionScope.SlideDirection.Right
+                        val slideSpec = tween<androidx.compose.ui.unit.IntOffset>(
+                            durationMillis = ScreenTransitionMillis, easing = CubicBezierEasing(0.4f, 0f, 0.2f, 1f)
+                        )
+                        slideIntoContainer(direction, slideSpec) togetherWith slideOutOfContainer(direction, slideSpec)
+                    }
+                ) { accountPage ->
+                    val listState = if (accountPage) accountList else guestList
+                    val records = if (accountPage) account else guest
+                    val expanded = if (accountPage) accountExpanded else guestExpanded
+                    Column(Modifier.fillMaxSize()) {
+                        ScreenTopBar(stringResource(if (accountPage) R.string.account_new else R.string.account_old))
+                        BoxWithConstraints(Modifier.fillMaxWidth().weight(1f)) {
+                            val stripWidth = maxWidth / 10
+                            Row(Modifier.fillMaxSize()) {
+                                if (accountPage) ComparisonArrow(true, stripWidth, enabled = accountPage == showAccount) {
+                                    showAccount = false
+                                }
+                                RecordsList(records, expanded, listState, Modifier.weight(1f)) { section ->
+                                    if (accountPage) accountExpanded = accountExpanded xor section
+                                    else guestExpanded = guestExpanded xor section
+                                }
+                                if (!accountPage) ComparisonArrow(false, stripWidth, enabled = accountPage == showAccount) {
+                                    showAccount = true
+                                }
+                            }
+
                         }
                     }
-                    ComparisonExitButton(
-                        visible = !listState.isScrollInProgress || !listState.lastScrolledForward,
-                        enabled = accountPage == showAccount,
-                        modifier = Modifier.align(Alignment.BottomCenter),
-                        onExit = onExit
-                    )
                 }
+                val activeList = if (showAccount) accountList else guestList
+                ComparisonExitButton(
+                    visible = !activeList.isScrollInProgress || !activeList.lastScrolledForward,
+                    modifier = Modifier.align(Alignment.BottomCenter),
+                    onExit = onExit
+                )
             }
         }
     }
 }
 
 @Composable
-private fun ComparisonExitButton(visible: Boolean, enabled: Boolean, modifier: Modifier, onExit: () -> Unit) {
+private fun ComparisonExitButton(visible: Boolean, modifier: Modifier, onExit: () -> Unit) {
     AnimatedVisibility(
         visible = visible,
         modifier = modifier,
@@ -307,7 +321,7 @@ private fun ComparisonExitButton(visible: Boolean, enabled: Boolean, modifier: M
         exit = slideOutVertically { it } + fadeOut()
     ) {
         Box(Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 12.dp), contentAlignment = Alignment.Center) {
-            AnimatedButton(onClick = onExit, enabled = enabled) {
+            AnimatedButton(onClick = onExit) {
                 Text(stringResource(R.string.account_exit_comparison))
             }
         }
@@ -337,44 +351,53 @@ private fun RecordsList(
     records: AccountRecords, expanded: Int, state: LazyListState, modifier: Modifier, onToggle: (Int) -> Unit
 ) {
     val locale = LocalLocale.current.platformLocale
-    val dateInput = DateTimeFormatter.ofPattern("dd_MM_uuuu", Locale.ROOT)
     val dateOutput = DateTimeFormatter.ofLocalizedDate(java.time.format.FormatStyle.MEDIUM).withLocale(locale)
-    fun parseDay(key: String) = runCatching { LocalDate.parse(key.substringBefore('#'), dateInput) }.getOrNull()
-    fun dateLabel(key: String) = parseDay(key)?.format(dateOutput) ?: key
     val emptyPlan = stringResource(R.string.summary_no_plans)
     val untitled = stringResource(R.string.account_untitled_note)
     val draftLabel = stringResource(R.string.account_draft)
-    val sections = listOf(
-        RecordSection(1, R.string.label_plans,
-            records.plans.entries.sortedBy { parseDay(it.key) ?: LocalDate.MAX }.map { (date, body) ->
-                RecordCard(date, dateLabel(date), body.ifBlank { emptyPlan })
-            } + records.drafts.mapNotNull { (key, value) ->
-                if (value !is String || !key.startsWith(KEY_TEMP_PLANS) || value.isBlank()) null
-                else RecordCard("draft-$key", if (key == KEY_TEMP_PLANS) draftLabel
-                    else "$draftLabel · ${dateLabel(key.removePrefix("${KEY_TEMP_PLANS}_"))}", value)
-            }),
-        RecordSection(2, R.string.label_notes,
-            records.notes.values.sortedByDescending { it.timestamp }.map { note ->
-                RecordCard(note.id, note.title.ifBlank { untitled }, note.text)
-            } + listOfNotNull(
-                if (records.drafts.containsKey(KEY_TEMP_NOTE_TITLE) || records.drafts.containsKey(KEY_TEMP_NOTE_TEXT)) {
-                    val title = records.drafts[KEY_TEMP_NOTE_TITLE] as? String
-                    RecordCard("pending-note", listOfNotNull(draftLabel, title?.takeIf { it.isNotBlank() }).joinToString(" · "),
-                        records.drafts[KEY_TEMP_NOTE_TEXT] as? String ?: "")
-                } else null
-            )),
-        RecordSection(4, R.string.account_history,
-            records.history.entries.sortedByDescending { parseDay(it.key) ?: LocalDate.MIN }.map { (date, text) ->
-                RecordCard(date, dateLabel(date), text)
-            }),
-        RecordSection(8, R.string.label_activities, records.activities.values.map { activity ->
+    val prepared = androidx.compose.runtime.key(records, locale) {
+        androidx.compose.runtime.produceState<List<RecordSection>?>(null) {
+            value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                val input = DateTimeFormatter.ofPattern("dd_MM_uuuu", Locale.ROOT)
+                val dates = mutableMapOf<String, LocalDate?>()
+                fun parseDay(key: String) = dates.getOrPut(key) {
+                    runCatching { LocalDate.parse(key.substringBefore('#'), input) }.getOrNull()
+                }
+                fun dateLabel(key: String) = parseDay(key)?.formatDateLabel(dateOutput) ?: key
+                listOf(
+                    RecordSection(1, R.string.label_plans,
+                        records.plans.entries.sortedBy { parseDay(it.key) ?: LocalDate.MAX }.map { (date, body) ->
+                            RecordCard(date, dateLabel(date), body.ifBlank { emptyPlan })
+                        } + records.drafts.mapNotNull { (key, value) ->
+                            if (value !is String || !key.startsWith(KEY_TEMP_PLANS) || value.isBlank()) null
+                            else RecordCard("draft-$key", if (key == KEY_TEMP_PLANS) draftLabel
+                                else "$draftLabel · ${dateLabel(key.removePrefix("${KEY_TEMP_PLANS}_"))}", value)
+                        }),
+                    RecordSection(2, R.string.label_notes,
+                        records.notes.values.sortedByDescending { it.timestamp }.map { note ->
+                            RecordCard(note.id, note.title.ifBlank { untitled }, note.text)
+                        } + listOfNotNull(
+                            if (records.drafts.containsKey(KEY_TEMP_NOTE_TITLE) || records.drafts.containsKey(KEY_TEMP_NOTE_TEXT)) {
+                                val title = records.drafts[KEY_TEMP_NOTE_TITLE] as? String
+                                RecordCard("pending-note", listOfNotNull(draftLabel, title?.takeIf { it.isNotBlank() }).joinToString(" · "),
+                                    records.drafts[KEY_TEMP_NOTE_TEXT] as? String ?: "")
+                            } else null
+                        )),
+                    RecordSection(4, R.string.account_history,
+                        records.history.entries.sortedByDescending { parseDay(it.key) ?: LocalDate.MIN }.map { (date, text) ->
+                            RecordCard(date, dateLabel(date), text)
+                        }),
+                )
+            }
+        }.value
+    } ?: return
+    val sections = prepared + RecordSection(8, R.string.label_activities, records.activities.values.map { activity ->
             RecordCard(activity.id, activity.title,
                 activityScheduleLabel(activity) + if (activity.hasSchedule) "\n" +
                     stringResource(R.string.account_activity_start, runCatching {
-                        LocalDate.parse(activity.startDate).format(dateOutput)
+                        LocalDate.parse(activity.startDate).formatDateLabel(dateOutput)
                     }.getOrDefault(activity.startDate)) else "", checklist = false)
         })
-    )
     val sectionAnimations = sections.map { updateTransition(expanded and it.key != 0, label = "RecordSection") }
     LazyColumn(
         modifier = modifier.fillMaxHeight(),
@@ -424,7 +447,7 @@ private fun RecordsList(
                         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text(record.title, style = MaterialTheme.typography.titleMedium)
                             if (!record.checklist) Text(record.text)
-                            else record.text.lines().forEach { line ->
+                            else androidx.compose.runtime.remember(record.text) { record.text.lines() }.forEach { line ->
                                 val text = line.trimStart()
                                 if (records.prefix.isNotEmpty() && text.startsWith(records.prefix)) {
                                     val checklistText = text.removePrefix(records.prefix)

@@ -74,3 +74,19 @@ fun PlansUnit(isDone: Boolean, text: String, onClick: () -> Unit, enabled: Boole
         )
     }
 }
+
+/** Keep source indices even when blank rows are omitted. */
+@Composable
+internal fun PlanRow(line: String, prefix: String, enabled: Boolean = true, onToggle: () -> Unit) {
+    if (line.isBlank()) return
+    val trimmed = line.trimStart()
+    if (trimmed.startsWith(prefix)) {
+        val done = trimmed.startsWith("$prefix*")
+        val clean = trimmed.removePrefix(if (done) "$prefix*" else prefix).trim()
+        val indentation = line.take(line.length - trimmed.length)
+        PlansUnit(done, indentation + clean, onToggle, enabled)
+    } else {
+        Text(line, color = MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp))
+    }
+}

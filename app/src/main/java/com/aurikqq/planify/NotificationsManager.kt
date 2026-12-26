@@ -20,12 +20,11 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
-import androidx.core.content.edit
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import java.text.BreakIterator
 import java.time.LocalDate
-import java.time.LocalTime
 import java.time.format.DateTimeFormatter
 import java.util.Calendar
 import java.util.Locale
@@ -33,6 +32,7 @@ import java.util.Locale
 const val CHANNEL_ID = "planify_channel_id"
 
 private const val GENERATE_ACTIVITIES = "com.aurikqq.planify.GENERATE_ACTIVITIES"
+private val plansNotificationDateFormat = DateTimeFormatter.ofPattern("dd_MM_uuuu", Locale.ROOT)
 
 class TimeReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context?, intent: Intent?) {
@@ -49,31 +49,26 @@ class TimeReceiver : BroadcastReceiver() {
                     }
                     return@launch
                 }
-                val currentDate = LocalDate.now().format(
-                    DateTimeFormatter.ofPattern(
-                        "dd_MM_yyyy", Locale.getDefault()
-                    )
-                )
-
-                createNotificationChannel(context)
-                val todayPlans = repo.getPlansForDate(currentDate)
-                val prefix = repo.getPlansPrefix()
-                val hasUnfinished = todayPlans.lines().any { line ->
-                    val text = line.trim()
-                    text.isNotEmpty() && (prefix.isEmpty() || !text.startsWith("$prefix*"))
+                if (repo.getPlansNotificationsEnabled()) {
+                    createNotificationChannel(context)
+                    val date = LocalDate.now().format(plansNotificationDateFormat)
+                    val plans = formatNotificationPlans(repo.getPlansForDate(date), repo.getPlansPrefix())
+                    if (plans.isNotEmpty()) {
+                        val notificationTitles = listOf(
+                            R.string.notification_title_01,
+                            R.string.notification_title_02,
+                            R.string.notification_title_03
+                        )
+                        postPlansNotification(
+                            context = context,
+                            id = 1,
+                            title = context.getString(notificationTitles.random()),
+                            preview = plans.lineSequence().first(),
+                            expandedText = context.getString(R.string.notification_text) + "\n" + plans
+                        )
+                    }
+                    AlarmScheduler.scheduleRepeatingAlarm(context)
                 }
-                if (repo.getPlansNotificationsEnabled() && repo.havePlansForDate(currentDate) && hasUnfinished) {
-                    val plans = context.getString(R.string.notification_text) + "\n" + todayPlans
-
-                    val notificationTitles = listOf(
-                        context.getString(R.string.notification_title_01),
-                        context.getString(R.string.notification_title_02),
-                        context.getString(R.string.notification_title_03)
-                    )
-
-                    showPlansNotification(context, notificationTitles.random(), plans)
-                }
-                if (repo.getPlansNotificationsEnabled()) AlarmScheduler.scheduleRepeatingAlarm(context)
             } catch (e: Exception) {
                 Log.w("PlanifyAlarms", "Could not process alarm", e)
                 if (intent?.action != GENERATE_ACTIVITIES &&
@@ -90,18 +85,16 @@ class TimeReceiver : BroadcastReceiver() {
 class BootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context?, intent: Intent?) {
         if (intent?.action == Intent.ACTION_BOOT_COMPLETED && context != null) {
-            val app = context.applicationContext as PlanifyApp
-            val repo = app.repository
-
-            if (repo.getActivities().any { it.hasSchedule }) {
-                AlarmScheduler.scheduleAlarm(context)
-            }
-            if (repo.getPlansNotificationsEnabled()) {
-                AlarmScheduler.scheduleRepeatingAlarm(context)
-            }
-
-            if (repo.getResetNotificationsEnabled()) {
-                AlarmScheduler.schedulePlansReset(context)
+            val pending = goAsync()
+            CoroutineScope(Dispatchers.IO).launch {
+                try {
+                    val repo = (context.applicationContext as PlanifyApp).repository
+                    if (repo.getActivities().any { it.hasSchedule }) AlarmScheduler.scheduleAlarm(context)
+                    if (repo.getPlansNotificationsEnabled()) AlarmScheduler.scheduleRepeatingAlarm(context)
+                    if (repo.getResetNotificationsEnabled()) AlarmScheduler.schedulePlansReset(context)
+                } finally {
+                    pending.finish()
+                }
             }
         }
     }
@@ -115,7 +108,7 @@ class ResetReceiver : BroadcastReceiver() {
             try {
                 val app = context.applicationContext as PlanifyApp
                 val repo = app.repository
-                val yesterday = LocalDate.now().minusDays(1).format(DateTimeFormatter.ofPattern("dd_MM_yyyy", Locale.getDefault()))
+                val yesterday = LocalDate.now().minusDays(1).format(plansNotificationDateFormat)
                 if (repo.getResetNotificationsEnabled()) {
                     createNotificationChannel(context)
                     if (repo.havePlansForDate(yesterday)) showPlansResetNotification(context)
@@ -132,6 +125,37 @@ class ResetReceiver : BroadcastReceiver() {
 }
 
 object AlarmScheduler {
+    private val worker = CoroutineScope(Dispatchers.IO.limitedParallelism(1))
+
+    fun refreshReminders(context: Context, plans: Boolean = true, reset: Boolean = true,
+                         restore: Boolean = false, createChannel: Boolean = false) {
+        val app = context.applicationContext as PlanifyApp
+        worker.launch {
+            val repo = app.repository
+            if (createChannel) createNotificationChannel(app)
+            if (restore) {
+                restoreMissingReminders(app, repo)
+                return@launch
+            }
+            if (plans) {
+                if (repo.getPlansNotificationsEnabled()) scheduleRepeatingAlarm(app)
+                else cancelNotifications(app)
+            }
+            if (reset) {
+                if (repo.getResetNotificationsEnabled()) schedulePlansReset(app)
+                else cancelResetNotifications(app)
+            }
+        }
+    }
+
+    fun refreshActivityAlarm(context: Context) {
+        val app = context.applicationContext as PlanifyApp
+        worker.launch {
+            if (app.repository.getActivities().any { it.hasSchedule }) scheduleAlarm(app)
+            else cancelActivityAlarm(app)
+        }
+    }
+
     @SuppressLint("ScheduleExactAlarm")
     private fun scheduleSafely(manager: AlarmManager, time: Long, operation: PendingIntent) {
         try {
@@ -271,11 +295,38 @@ fun createNotificationChannel(context: Context) {
     notificationManager.createNotificationChannel(channel)
 }
 
+internal fun formatNotificationPlans(plans: String, prefix: String): String =
+    plans.lineSequence().mapNotNull { line ->
+        val item = planItemContent(line, prefix)
+        when {
+            item == null -> line.trimEnd().takeIf { it.isNotBlank() }
+            item.startsWith("*") || item.isBlank() -> null
+            else -> "- ${item.trim()}"
+        }
+    }.joinToString("\n")
+
+// Recent Android versions cap regular notification text at 1024 UTF-16 code units.
+private const val NotificationTextLimit = 1024
+private const val Ellipsis = "..."
+
+internal fun limitNotificationText(text: String): String {
+    if (text.length <= NotificationTextLimit) return text
+    val maxEnd = NotificationTextLimit - Ellipsis.length
+    val end = BreakIterator.getCharacterInstance(Locale.ROOT).run {
+        setText(text)
+        preceding(maxEnd + 1)
+    }
+    return text.take(end).trimEnd() + Ellipsis
+}
+
 @SuppressLint("MissingPermission")
-fun showPlansNotification(
+private fun postPlansNotification(
     context: Context,
-    title: String?,
-    text: String?,
+    id: Int,
+    title: String,
+    preview: String,
+    expandedText: String? = null,
+    priority: Int = NotificationCompat.PRIORITY_DEFAULT
 ) {
     val intent = Intent(context, MainActivity::class.java).apply {
         flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK
@@ -286,63 +337,50 @@ fun showPlansNotification(
     val builder = NotificationCompat.Builder(context, CHANNEL_ID)
         .setSmallIcon(R.drawable.ic_planify_mark)
         .setContentTitle(title)
-        .setContentText(text)
-        .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+        .setContentText(limitNotificationText(preview.trimStart()))
+        .setPriority(priority)
         .setContentIntent(pendingIntent)
         .setAutoCancel(true)
-        //.setStyle(NotificationCompat.BigTextStyle().bigText(""))
+
+    if (expandedText != null) {
+        builder.setStyle(NotificationCompat.BigTextStyle().bigText(limitNotificationText(expandedText)))
+    }
 
     with(NotificationManagerCompat.from(context)) {
         if (!areNotificationsEnabled()) return
-        notify(1, builder.build())
+        notify(id, builder.build())
     }
 }
 
-@SuppressLint("MissingPermission")
 fun showPlansResetNotification(context: Context) {
     val app = context.applicationContext as PlanifyApp
     val repo = app.repository
-    val currentDate = LocalDate.now().format(
-        DateTimeFormatter.ofPattern(
-            "dd_MM_yyyy", Locale.getDefault()
-        )
+    val currentDate = LocalDate.now().format(plansNotificationDateFormat)
+    val plans = formatNotificationPlans(repo.getPlansForDate(currentDate), repo.getPlansPrefix())
+
+    val text = if (plans.isEmpty()) {
+        val template = listOf(
+            R.string.reset_notification_text_01,
+            R.string.reset_notification_text_02,
+            R.string.reset_notification_text_03
+        ).random()
+        context.getString(template)
+    } else {
+        val template = listOf(
+            R.string.reset_notification_text_plans_01,
+            R.string.reset_notification_text_plans_02,
+            R.string.reset_notification_text_plans_03
+        ).random()
+        context.getString(template, plans)
+    }
+    postPlansNotification(
+        context = context,
+        id = 2,
+        title = context.getString(R.string.reset_notification_title),
+        preview = if (plans.isEmpty()) text else plans.lineSequence().first(),
+        expandedText = text.takeIf { plans.isNotEmpty() },
+        priority = NotificationCompat.PRIORITY_LOW
     )
-    val plans = repo.getPlansForDate(currentDate)
-
-    val resetNotificationTexts =
-        if (plans.isBlank())
-            listOf(
-                context.getString(R.string.reset_notification_text_01),
-                context.getString(R.string.reset_notification_text_02),
-                context.getString(R.string.reset_notification_text_03)
-            )
-        else
-            listOf(
-                context.getString(R.string.reset_notification_text_plans_01, plans),
-                context.getString(R.string.reset_notification_text_plans_02, plans),
-                context.getString(R.string.reset_notification_text_plans_03, plans)
-            )
-
-
-    val intent = Intent(context, MainActivity::class.java).apply {
-        flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK
-    }
-    val pendingIntent = PendingIntent.getActivity(
-        context, 0, intent, PendingIntent.FLAG_IMMUTABLE)
-
-    val builder = NotificationCompat.Builder(context, CHANNEL_ID)
-        .setSmallIcon(R.drawable.ic_planify_mark)
-        .setContentTitle(context.getString(R.string.reset_notification_title))
-        .setContentText(resetNotificationTexts.random())
-        .setPriority(NotificationCompat.PRIORITY_LOW)
-        .setContentIntent(pendingIntent)
-        .setAutoCancel(true)
-        //.setStyle(NotificationCompat.BigTextStyle().bigText(""))
-
-    with(NotificationManagerCompat.from(context)) {
-        if (!areNotificationsEnabled()) return
-        notify(2, builder.build())
-    }
 }
 
 @Composable

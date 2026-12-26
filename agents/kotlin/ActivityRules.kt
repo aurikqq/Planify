@@ -13,12 +13,13 @@ data class ActivityDefinition(
     val evenDays: Boolean = false,
     val oddDays: Boolean = false
 ) {
+    internal val parsedStart = runCatching { LocalDate.parse(startDate) }.getOrNull()
     val hasSchedule: Boolean
         get() = weekdays.isNotEmpty() || monthDays.isNotEmpty() || workdays || weekends || evenDays || oddDays
 }
 
 fun activityOccursOn(activity: ActivityDefinition, date: LocalDate): Boolean {
-    val start = runCatching { LocalDate.parse(activity.startDate) }.getOrNull() ?: return false
+    val start = activity.parsedStart ?: return false
     return !date.isBefore(start) &&
         (date.dayOfWeek.value in activity.weekdays ||
             (activity.workdays && date.dayOfWeek.value <= 5) ||
@@ -47,14 +48,22 @@ fun replaceActivityInput(input: String, prefix: String, title: String): String {
     return previous + leading + marker + title
 }
 
-fun addActivityLines(plans: String, prefix: String, activities: List<ActivityDefinition>, addedIds: Set<String>): Pair<String, Set<String>> {
+fun addActivityLines(
+    plans: String, prefix: String, activities: List<ActivityDefinition>, addedIds: Set<String>,
+    onAdded: (String, String) -> Unit = { _, _ -> }
+): Pair<String, Set<String>> {
+    fun titleOf(line: String) = line.trim().removePrefix(prefix).removePrefix("*").trim()
     val lines = if (plans.isEmpty()) mutableListOf() else plans.lines().toMutableList()
+    val titles = lines.mapTo(java.util.TreeSet(String.CASE_INSENSITIVE_ORDER), ::titleOf)
     val added = addedIds.toMutableSet()
-    activities.filter { it.id !in added }.forEach { activity ->
-        val exists = lines.any { line ->
-            line.trim().removePrefix(prefix).removePrefix("*").trim().equals(activity.title, ignoreCase = true)
+    for (activity in activities) {
+        if (activity.id in addedIds) continue
+        if (activity.title !in titles) {
+            val line = "$prefix ${activity.title}".trimStart()
+            lines.add(line)
+            titles.add(titleOf(line))
+            onAdded(activity.id, line)
         }
-        if (!exists) lines.add("$prefix ${activity.title}".trimStart())
         added.add(activity.id)
     }
     return lines.joinToString("\n") to added

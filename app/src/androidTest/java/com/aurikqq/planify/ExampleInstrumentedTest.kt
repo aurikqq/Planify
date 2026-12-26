@@ -1,10 +1,20 @@
 package com.aurikqq.planify
 
 import androidx.activity.ComponentActivity
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.ui.Modifier
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.hasScrollToIndexAction
+import androidx.compose.ui.test.performScrollToIndex
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
@@ -129,6 +139,57 @@ class ExampleInstrumentedTest {
     }
 
     @Test
+    fun displayIndexesFollowWritesDeletionsAndAccountSwitches() = runBlocking {
+        val context = isolatedContext()
+        val repo = Repository(context.getSharedPreferences(PREFERENCES_NAME, Context.MODE_PRIVATE), context)
+        val day = LocalDate.now()
+        val date = day.format(DateTimeFormatter.ofPattern("dd_MM_uuuu", Locale.ROOT))
+        val note = Note("test-note", "title", "body")
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        assertTrue(repo.displayedNotes().isEmpty())
+        assertTrue(repo.displayedHistory().rows.isEmpty())
+        repo.saveNote(note)
+        repo.savePlansForDate(date, "-- plan")
+        instrumentation.waitForIdleSync()
+        assertEquals(note, repo.displayedNotes().single())
+        assertEquals("-- plan", repo.displayedHistory().byDate[day]?.first)
+        repo.toggleHistoryLine(date, 0, "")
+        repo.saveNote(note.copy(text = "changed"))
+        instrumentation.waitForIdleSync()
+        assertEquals("changed", repo.displayedNotes().single().text)
+        assertEquals("--* plan", repo.displayedHistory().byDate[day]?.first)
+        repo.setUserEmail("test@example.invalid")
+        repo.setTempPlans(date, "late", false, "")
+        assertEquals("", repo.getTempPlans(date))
+        assertTrue(repo.displayedNotes().isEmpty())
+        assertTrue(repo.displayedHistory().rows.isEmpty())
+        repo.setUserEmail("")
+        assertEquals("changed", repo.displayedNotes().single().text)
+        repo.removeNote(note)
+        repo.removeFromHistory(date)
+        instrumentation.waitForIdleSync()
+        assertTrue(repo.displayedNotes().isEmpty())
+        assertTrue(repo.displayedHistory().rows.isEmpty())
+    }
+
+    @Test
+    fun summaryObserverIgnoresDraftsAndStopsAfterDisposal() = runBlocking {
+        val context = isolatedContext()
+        val repo = Repository(context.getSharedPreferences(PREFERENCES_NAME, Context.MODE_PRIVATE), context)
+        val day = LocalDate.now().format(DateTimeFormatter.ofPattern("dd_MM_uuuu", Locale.ROOT))
+        val dates = mutableListOf<String>()
+        val dispose = repo.observePlanDates("") { dates.add(it) }
+        repo.setTempPlans(day, "draft", false)
+        repo.savePlansForDate(day, "-- Test")
+        InstrumentationRegistry.getInstrumentation().waitForIdleSync()
+        assertEquals(listOf(day), dates)
+        dispose()
+        repo.savePlansForDate(day, "-- More")
+        InstrumentationRegistry.getInstrumentation().waitForIdleSync()
+        assertEquals(listOf(day), dates)
+    }
+
+    @Test
     fun savedDarkThemeIsInTheFirstSettingsState() {
         val context = isolatedContext()
         val repo = Repository(context.getSharedPreferences(PREFERENCES_NAME, Context.MODE_PRIVATE), context)
@@ -159,6 +220,87 @@ private fun isolatedContext(): Context {
 class PlanStartupInstrumentedTest {
     @get:Rule
     val compose = createAndroidComposeRule<ComponentActivity>()
+
+    @Test
+    fun preparedActivitiesMatchOnlyTheLoadedOwnerAndRevision() {
+        val context = isolatedContext()
+        val repo = Repository(context.getSharedPreferences(PREFERENCES_NAME, Context.MODE_PRIVATE), context)
+        val activity = ActivityDefinition("walk", "Walk", emptyList(), emptyList(), LocalDate.now().toString())
+        runBlocking { repo.saveActivities(listOf(activity), "") }
+        val model = PlansScreenViewModel(repo)
+        compose.waitUntil(5000) { model.uiState.value.loaded }
+        compose.runOnIdle { model.refreshActivities() }
+        compose.waitUntil(5000) { model.uiState.value.activities == listOf(activity) }
+        compose.runOnIdle {
+            val revision = repo.activitiesUpdatedFlow.value
+            assertEquals(listOf(activity), model.cachedActivities("", revision))
+            assertEquals(null, model.cachedActivities("another-owner", revision))
+            assertEquals(null, model.cachedActivities("", revision + 1))
+        }
+    }
+
+    @Test
+    fun summaryLongDayKeepsFollowingDateAndClickTarget() {
+        val context = isolatedContext()
+        val repo = Repository(context.getSharedPreferences(PREFERENCES_NAME, Context.MODE_PRIVATE), context)
+        val format = DateTimeFormatter.ofPattern("dd_MM_uuuu", Locale.ROOT)
+        val today = LocalDate.now()
+        val day = today.format(format)
+        val plans = (0 until 1000).joinToString("\n\n") { "-- Item $it" }
+        runBlocking {
+            repo.savePlansForDate(day, plans)
+            repo.savePlansForDate(today.plusDays(1).format(format), "-- Tomorrow fixture")
+        }
+        val model = PlansScreenViewModel(repo)
+        compose.setContent { SummaryScreen(repo, model) }
+        compose.waitUntil(5000) { compose.onAllNodesWithText("Item 0").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText("Item 997").assertDoesNotExist()
+        compose.onNode(hasScrollToIndexAction()).performScrollToIndex(SUMMARY_TODAY_INDEX + 124)
+        compose.onNodeWithText("Item 997").assertIsDisplayed().performClick()
+        compose.waitUntil(5000) { repo.getPlansForDate(day).contains("--* Item 997") }
+        assertEquals(plans.replace("-- Item 997", "--* Item 997"), repo.getPlansForDate(day))
+        compose.onNode(hasScrollToIndexAction()).performScrollToIndex(SUMMARY_TODAY_INDEX + 125)
+        compose.onNodeWithText("Tomorrow fixture").assertIsDisplayed()
+    }
+
+    @Test
+    fun longPlanComposesVisibleBlocksAndKeepsSourceIndices() {
+        val context = isolatedContext()
+        val repo = Repository(context.getSharedPreferences(PREFERENCES_NAME, Context.MODE_PRIVATE), context)
+        val day = LocalDate.now().format(DateTimeFormatter.ofPattern("dd_MM_uuuu", Locale.ROOT))
+        val plans = (0 until 1000).joinToString("\n") { if (it % 8 == 0) "" else "-- Row $it" }
+        runBlocking { repo.savePlansForDate(day, plans) }
+        val model = PlansScreenViewModel(repo)
+        compose.setContent {
+            val state by model.uiState.collectAsState()
+            DailyPlansScreen(context, state, model)
+        }
+        compose.waitUntil(5000) { compose.onAllNodesWithText("Row 1").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText("Row 997").assertDoesNotExist()
+        compose.onNode(hasScrollToIndexAction()).performScrollToIndex(124)
+        compose.onNodeWithText("Row 997").assertIsDisplayed().performClick()
+        compose.waitUntil(5000) { repo.getPlansForDate(day).contains("--* Row 997") }
+        assertEquals(plans.replace("-- Row 997", "--* Row 997"), repo.getPlansForDate(day))
+    }
+
+    @Test
+    fun activitySuggestionsFollowMultilineInputAndSelection() {
+        val value = mutableStateOf(TextFieldValue())
+        val choices = listOf("Park", "Party").map {
+            ActivityDefinition(it, it, emptyList(), emptyList(), "2026-01-01")
+        }
+        compose.setContent {
+            Box(Modifier.fillMaxSize()) {
+                ActivityPlanInput(value.value, { value.value = it }, "Plan", choices, "--")
+            }
+        }
+        compose.onNode(hasSetTextAction()).performClick().performTextInput("first\n-- Pa")
+        compose.onNodeWithContentDescription(compose.activity.getString(R.string.activity_next))
+            .assertIsDisplayed().performClick()
+        compose.onNodeWithContentDescription(compose.activity.getString(R.string.activity_accept))
+            .assertIsDisplayed().performClick()
+        compose.runOnIdle { assertEquals("first\n-- Party", value.value.text) }
+    }
 
     @Test
     fun loadingDoesNotShowAnEmptyDayAndSavedPlansAppear() {

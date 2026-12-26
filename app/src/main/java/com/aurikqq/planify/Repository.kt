@@ -35,6 +35,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.asExecutor
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.Serializable
@@ -95,6 +96,7 @@ class Repository(private val preferences: SharedPreferences, private val context
 
     private val json = Json { ignoreUnknownKeys = true }
     private val activitiesMutex = Mutex()
+    private val draftLock = Any()
 
     private val _plansUpdatedFlow = MutableStateFlow(0)
     val plansUpdatedFlow = _plansUpdatedFlow.asStateFlow()
@@ -109,10 +111,23 @@ class Repository(private val preferences: SharedPreferences, private val context
     private val _accountChanged = MutableStateFlow(getEmail())
     val accountChanged = _accountChanged.asStateFlow()
 
+    private val changedNotes = ChangedKeys()
+    private val changedHistory = ChangedKeys()
+    private var noteCache: MutableMap<String, Note>? = null
+    private val noteOrder = java.util.TreeSet(compareByDescending<Note> { it.timestamp }.thenByDescending { it.id })
+    private var historyCache: MutableMap<String, String>? = null
+    private var historyIndex: HistoryIndex? = null
+
     private val preferenceChangeListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
         when {
-            key == KEY_NOTES_LIST || key == NOTES_BUTTON_PLACEMENT_AT_END || key?.startsWith("note_entry_") == true -> _notesUpdatedFlow.update { it + 1 }
-            key == KEY_DAILY_PLANS_HISTORY || key?.startsWith("history_entry_") == true -> _historyUpdatedFlow.update { it + 1 }
+            key == KEY_NOTES_LIST || key == NOTES_BUTTON_PLACEMENT_AT_END || key?.startsWith("note_entry_") == true -> {
+                changedNotes.mark(key)
+                _notesUpdatedFlow.update { it + 1 }
+            }
+            key == KEY_DAILY_PLANS_HISTORY || key?.startsWith("history_entry_") == true -> {
+                changedHistory.mark(key)
+                _historyUpdatedFlow.update { it + 1 }
+            }
             key == KEY_DAILY_PLANS_LIST -> _daysUpdatedFlow.update { it + 1 }
             key == ACTIVITIES_KEY -> _activitiesUpdatedFlow.update { it + 1 }
             key == PLANS_PREFIX -> invalidateAccountData()
@@ -143,6 +158,11 @@ class Repository(private val preferences: SharedPreferences, private val context
             error("Could not switch account storage")
         }
         previous.unregisterOnSharedPreferenceChangeListener(preferenceChangeListener)
+        noteCache = null
+        noteOrder.clear()
+        historyCache = null
+        historyIndex = null
+        activityCache = null
         _accountChanged.value = email
         refreshConflictCount(sharedPreferences)
         invalidateAccountData()
@@ -165,11 +185,12 @@ class Repository(private val preferences: SharedPreferences, private val context
             val guest = readAccountRecords(sharedPreferences)
             val prefs = accountFile(email)
             val cached = readAccountRecords(prefs)
+            val snapshot = prefs.all
             val effective = cached.copy(
-                plans = mergeCloud("plans", cached.plans, remote.plans, prefs = prefs, fingerprint = ::storageFingerprint),
-                notes = mergeCloud("notes", cached.notes, remote.notes, prefs = prefs, fingerprint = ::noteFingerprint),
-                history = mergeCloud("history", cached.history, remote.history, prefs = prefs, fingerprint = ::storageFingerprint),
-                activities = mergeCloud("activities", cached.activities, remote.activities, prefs = prefs, fingerprint = ::activityFingerprint)
+                plans = mergeCloud("plans", cached.plans, remote.plans, all = snapshot, fingerprint = ::storageFingerprint),
+                notes = mergeCloud("notes", cached.notes, remote.notes, all = snapshot, fingerprint = ::noteFingerprint),
+                history = mergeCloud("history", cached.history, remote.history, all = snapshot, fingerprint = ::storageFingerprint),
+                activities = mergeCloud("activities", cached.activities, remote.activities, all = snapshot, fingerprint = ::activityFingerprint)
             )
             AccountSignInReview(email, guest, effective, cached, remote)
         }
@@ -231,9 +252,11 @@ class Repository(private val preferences: SharedPreferences, private val context
             key.startsWith("activity_keep_future_") || key == "activity_cleanup_date"
 
     private fun readAccountRecords(prefs: SharedPreferences): AccountRecords {
-        val notes = readNotesLocked(prefs)
-        val history = readHistoryLocked(prefs)
+        ensureNotesMigrated(prefs)
+        ensureHistoryMigrated(prefs)
         val all = prefs.all.mapNotNull { (key, value) -> value?.let { key to it } }.toMap()
+        val notes = decodeNotes(all)
+        val history = decodeHistory(all)
         check(KEY_NOTES_LIST !in all && KEY_DAILY_PLANS_HISTORY !in all &&
             notes.size == all.keys.count { it.startsWith("note_entry_") } &&
             history.size == all.keys.count { it.startsWith("history_entry_") }) { "Could not read all saved records" }
@@ -297,6 +320,7 @@ class Repository(private val preferences: SharedPreferences, private val context
                     .mapValues { mapOf("plans" to it.value) }
             }
 
+        val storedKeys = prefs.all.keys
         for (kind in cloudKinds) {
             val remote = cloudRecords(review.remote, kind)
             val accountRecords = cloudRecords(review.account, kind)
@@ -304,7 +328,7 @@ class Repository(private val preferences: SharedPreferences, private val context
             val pendingPrefix = "sync_pending_${kind}_"
             val baselinePrefix = "sync_remote_${kind}_"
             val conflictsPrefix = "sync_conflict_${kind}_"
-            val knownIds = prefs.all.keys.mapNotNull { key ->
+            val knownIds = storedKeys.mapNotNull { key ->
                 listOf(pendingPrefix, baselinePrefix, conflictsPrefix)
                     .firstOrNull { key.startsWith(it) }?.let { key.removePrefix(it) }
             }
@@ -328,7 +352,13 @@ class Repository(private val preferences: SharedPreferences, private val context
         }
     }
 
-    internal fun activityStorage(): ActivitiesStorage = ActivitiesStorage(sharedPreferences)
+    private var activityCache: Pair<SharedPreferences, ActivitiesStorage>? = null
+
+    internal fun activityStorage(): ActivitiesStorage = synchronized(dataLock) {
+        val prefs = sharedPreferences
+        activityCache?.takeIf { it.first === prefs }?.second
+            ?: ActivitiesStorage(prefs).also { activityCache = prefs to it }
+    }
 
     suspend fun getDaysList(): MutableList<Pair<String, String>> = withContext(Dispatchers.IO) {
         val daysListJson = sharedPreferences.getString(KEY_DAILY_PLANS_LIST, "[]") ?: "[]"
@@ -390,18 +420,15 @@ class Repository(private val preferences: SharedPreferences, private val context
                     }
                     if (scheduled.isEmpty()) return@forEach
                     val before = getPlansForDate(dateText)
-                    val (after, ids) = addActivityLines(before, prefix, scheduled, added)
+                    val (after, ids) = addActivityLines(before, prefix, scheduled, added) { id, line ->
+                        editor.putString("activity_origin_${id}_$dateText", line)
+                    }
                     if (after != before) {
                         if (!date.isAfter(today)) savePlansLocked(dateText, after)
                         else {
                             editor.putString("${KEY_PLANS}_$dateText", after)
                             editor.putBoolean("${KEY_HAVE_PLANS}_$dateText", true)
                             changedPlans += dateText to after
-                        }
-                        val newLines = after.lines().drop(if (before.isEmpty()) 0 else before.lines().size).toMutableList()
-                        scheduled.forEach { activity ->
-                            val line = "$prefix ${activity.title}".trimStart()
-                            if (newLines.remove(line)) editor.putString("activity_origin_${activity.id}_$dateText", line)
                         }
                     }
                     editor.putStringSet(idsKey, ids)
@@ -523,6 +550,19 @@ class Repository(private val preferences: SharedPreferences, private val context
         }
     }
 
+    // One listener for the visible summary, independent of the number of dates on screen.
+    internal fun observePlanDates(owner: String, changed: (String) -> Unit): () -> Unit {
+        val prefs = sharedPreferences
+        val prefix = "${KEY_PLANS}_"
+        val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+            if (prefs === account && owner == accountChanged.value && key?.startsWith(prefix) == true) {
+                changed(key.substring(prefix.length))
+            }
+        }
+        prefs.registerOnSharedPreferenceChangeListener(listener)
+        return { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
+    }
+
     fun getPlansForDate(date: String): String {
         return sharedPreferences.getString("${KEY_PLANS}_$date", "") ?: ""
     }
@@ -553,17 +593,18 @@ class Repository(private val preferences: SharedPreferences, private val context
     private fun savePlansLocked(date: String, plans: String, draft: String? = null) {
         val formattedDate = LocalDate.parse(date, storageDateFormatter)
         val today = LocalDate.now()
-        sharedPreferences.edit {
-            if (!formattedDate.isAfter(today)) {
-                ensureHistoryMigrated()
-                putString("history_entry_$date", plans)
-            }
-            putString("${KEY_PLANS}_$date", plans)
-            putBoolean("${KEY_HAVE_PLANS}_$date", plans.isNotBlank())
-            if (draft != null && getTempPlans(date) == draft) {
-                if (date == today.format(storageDateFormatter)) remove(KEY_TEMP_PLANS)
-                remove("${KEY_TEMP_PLANS}_$date")
-                remove("${KEY_TEMP_PLANS}_editing_$date")
+        if (!formattedDate.isAfter(today)) ensureHistoryMigrated()
+        // Serialize only the draft comparison and apply, never migration or cloud work.
+        synchronized(draftLock) {
+            sharedPreferences.edit {
+                if (!formattedDate.isAfter(today)) putString("history_entry_$date", plans)
+                putString("${KEY_PLANS}_$date", plans)
+                putBoolean("${KEY_HAVE_PLANS}_$date", plans.isNotBlank())
+                if (draft != null && getTempPlans(date) == draft) {
+                    if (date == today.format(storageDateFormatter)) remove(KEY_TEMP_PLANS)
+                    remove("${KEY_TEMP_PLANS}_$date")
+                    remove("${KEY_TEMP_PLANS}_editing_$date")
+                }
             }
         }
         if (preferences.getBoolean(KEY_IS_FIRST_LAUNCH, true)) preferences.edit { putBoolean(KEY_IS_FIRST_LAUNCH, false) }
@@ -575,7 +616,9 @@ class Repository(private val preferences: SharedPreferences, private val context
         queueCloudWrite("plans", date, mapOf("plans" to plans))
     }
 
+    private val cloudCallbacks = Dispatchers.IO.limitedParallelism(1).asExecutor()
     private val cloudWrites = mutableSetOf<String>()
+    private val retryAccounts = mutableSetOf<String>()
 
     private fun cloudPlanDate(kind: String, id: String): LocalDate? = runCatching {
         LocalDate.parse(if (kind == "history") id.substringBefore('#') else id, storageDateFormatter)
@@ -622,11 +665,11 @@ class Repository(private val preferences: SharedPreferences, private val context
         if (!cloudWrites.add(activeKey)) return
         val change = json.decodeFromString<CloudOperation>(operation)
         val document = cloudCollection(email, kind).document(id)
+        val targetHash = cloudFingerprint(kind, id, change.fields)
         val task = db.runTransaction { transaction ->
             val snapshot = transaction.get(document)
             val remote = readCloudFields(kind, snapshot)
             val remoteHash = cloudFingerprint(kind, id, remote)
-            val targetHash = cloudFingerprint(kind, id, change.fields)
             if (remoteHash == targetHash) return@runTransaction null
             if (remoteHash != change.expected) return@runTransaction CloudResult(remoteHash, remote)
             if (change.fields == null) transaction.delete(document)
@@ -639,10 +682,11 @@ class Repository(private val preferences: SharedPreferences, private val context
             })
             null
         }
-        task.addOnCompleteListener { result ->
+        task.addOnCompleteListener(cloudCallbacks) { result ->
             synchronized(dataLock) {
                 cloudWrites.remove(activeKey)
                 if (!result.isSuccessful) {
+                    retryAccounts.add(email)
                     Log.w("Cloud Sync", "Could not write $kind", result.exception)
                     return@synchronized
                 }
@@ -652,7 +696,7 @@ class Repository(private val preferences: SharedPreferences, private val context
                     refreshConflictCount(prefs)
                     return@synchronized
                 }
-                val fingerprint = cloudFingerprint(kind, id, change.fields)
+                val fingerprint = targetHash
                 val newer = current?.takeIf { it != operation }?.let {
                     json.decodeFromString<CloudOperation>(it).copy(expected = fingerprint)
                 }
@@ -661,8 +705,9 @@ class Repository(private val preferences: SharedPreferences, private val context
                     if (fingerprint == null) remove(baseline) else putString(baseline, fingerprint)
                     if (newer == null) remove(key) else putString(key, json.encodeToString(newer))
                 }
-                if (newer != null && isCurrentAccount(email)) {
-                    sendCloudWrite(email, prefs, kind, id, key, json.encodeToString(newer))
+                if (newer != null) {
+                    if (isCurrentAccount(email)) sendCloudWrite(email, prefs, kind, id, key, json.encodeToString(newer))
+                    else retryAccounts.add(email)
                 }
             }
         }
@@ -694,9 +739,10 @@ class Repository(private val preferences: SharedPreferences, private val context
         synchronized(dataLock) {
             if (!isCurrentAccount(owner)) return@synchronized
             val prefs = sharedPreferences
+            val snapshot = prefs.all
             cloudKinds.forEach { kind ->
                 val prefix = "sync_conflict_${kind}_"
-                prefs.all.forEach { (key, raw) ->
+                snapshot.forEach { (key, raw) ->
                     if (!key.startsWith(prefix) || raw !is String) return@forEach
                     val id = key.removePrefix(prefix)
                     val conflict = json.decodeFromString<CloudResult>(raw)
@@ -771,11 +817,14 @@ class Repository(private val preferences: SharedPreferences, private val context
     suspend fun synchronizeAccount(email: String) = withContext(Dispatchers.IO) {
         coroutineScope {
             val kinds = cloudKinds
+            synchronized(dataLock) {
+                if (isCurrentAccount(email)) retryPendingCloudWrites(email)
+            }
             launch {
                 while (true) {
                     delay(60_000)
                     synchronized(dataLock) {
-                        if (isCurrentAccount(email)) kinds.forEach { retryPendingCloudWrites(email, it) }
+                        if (email in retryAccounts && isCurrentAccount(email)) retryPendingCloudWrites(email)
                     }
                 }
             }
@@ -784,21 +833,17 @@ class Repository(private val preferences: SharedPreferences, private val context
                     fun retryWrites() = synchronized(dataLock) {
                         if (isCurrentAccount(email)) retryPendingCloudWrites(email, kind)
                     }
-                    retryWrites()
-                    synchronized(dataLock) { if (isCurrentAccount(email)) refreshConflictCount(sharedPreferences) }
                     cloudSnapshots(email, kind).retryWhen { cause, attempt ->
                         Log.w("Cloud Sync", "Could not read $kind", cause)
                         delay((1L shl attempt.coerceAtMost(5).toInt()) * 1000L)
                         retryWrites()
                         isCurrentAccount(email)
                     }.collect { snapshot ->
-                        synchronized(dataLock) {
-                            if (!isCurrentAccount(email)) return@synchronized
-                            when (kind) {
-                                "notes" -> mergeCloudNotes(snapshot)
-                                "activities" -> mergeCloudActivities(email, snapshot)
-                                else -> mergeCloudPlans(kind, snapshot)
-                            }
+                        // Decode independent remote snapshots before acquiring the local write lock.
+                        when (kind) {
+                            "notes" -> applySnapshot(email, readCloudNotes(snapshot)) { mergeCloudNotes(it) }
+                            "activities" -> applySnapshot(email, readCloudActivities(snapshot)) { mergeCloudActivities(email, it) }
+                            else -> applySnapshot(email, readCloudPlans(kind, snapshot)) { mergeCloudPlans(kind, it) }
                         }
                     }
                 }
@@ -806,41 +851,61 @@ class Repository(private val preferences: SharedPreferences, private val context
         }
     }
 
+    private inline fun <T> applySnapshot(email: String, records: T, apply: (T) -> Unit) {
+        synchronized(dataLock) {
+            if (isCurrentAccount(email)) apply(records)
+        }
+    }
+
     private fun isCurrentAccount(email: String): Boolean =
         email.isNotBlank() && getEmail() == email && getIsSignedIn()
 
-    private fun retryPendingCloudWrites(email: String, kind: String) {
+    private fun retryPendingCloudWrites(email: String, onlyKind: String? = null) {
         val prefs = sharedPreferences
-        val prefix = "sync_pending_${kind}_"
-        prefs.all.forEach { (key, operation) ->
-            if (key.startsWith(prefix) && operation is String) {
-                sendCloudWrite(email, prefs, kind, key.removePrefix(prefix), key, operation)
-            }
+        if (onlyKind == null) retryAccounts.remove(email)
+        var conflicts = 0
+        for ((key, operation) in prefs.all) {
+            if (key.startsWith("sync_conflict_")) conflicts++
+            if (!key.startsWith("sync_pending_") || operation !is String) continue
+            val path = key.removePrefix("sync_pending_")
+            val kind = path.substringBefore('_')
+            if (kind !in cloudKinds || (onlyKind != null && kind != onlyKind)) continue
+            sendCloudWrite(email, prefs, kind, path.substringAfter('_'), key, operation)
         }
+        _syncConflicts.value = conflicts
     }
 
     private fun <T> mergeCloud(kind: String, local: Map<String, T>, remote: Map<String, T>,
                                editor: SharedPreferences.Editor? = null,
-                               prefs: SharedPreferences = sharedPreferences,
+                               all: Map<String, *> = sharedPreferences.all,
                                fingerprint: (T) -> String): Map<String, T> {
         val baselinePrefix = "sync_remote_${kind}_"
         val pendingPrefix = "sync_pending_${kind}_"
-        val all = prefs.all
-        val baseline = all.mapNotNull { (key, value) ->
-            if (key.startsWith(baselinePrefix) && value is String) key.removePrefix(baselinePrefix) to value else null
-        }.toMap()
-        val pending = all.keys.filter { it.startsWith(pendingPrefix) }.mapTo(mutableSetOf()) { it.removePrefix(pendingPrefix) }
-        val merged = mergeCloudSnapshot(local, remote, baseline, pending.filterTo(mutableSetOf()) {
-            (all[pendingPrefix + it] as? String)?.let { raw ->
-                json.decodeFromString<CloudOperation>(raw).fields == null
-            } == true
-        }, fingerprint).toMutableMap()
+        val baseline = mutableMapOf<String, String>()
+        val pending = mutableSetOf<String>()
+        val deleted = mutableSetOf<String>()
+        for ((key, value) in all) {
+            if (key.startsWith(baselinePrefix) && value is String) {
+                baseline[key.removePrefix(baselinePrefix)] = value
+            } else if (key.startsWith(pendingPrefix)) {
+                val id = key.removePrefix(pendingPrefix)
+                pending.add(id)
+                if (value is String && json.decodeFromString<CloudOperation>(value).fields == null) deleted.add(id)
+            }
+        }
+        val merged = mergeCloudSnapshot(local, remote, baseline, deleted, fingerprint).toMutableMap()
         pending.forEach { id -> local[id]?.let { merged[id] = it } }
-        (baseline.keys + remote.keys).filterNot { it in pending }.forEach { id ->
-            val value = remote[id]
-            if (value != null && (merged[id]?.let(fingerprint) == fingerprint(value) || id in baseline))
-                editor?.putString(baselinePrefix + id, fingerprint(value))
-            else if (value == null) editor?.remove(baselinePrefix + id)
+        if (editor != null) {
+            for ((id, value) in remote) {
+                if (id in pending) continue
+                val hash = fingerprint(value)
+                if (baseline[id] == hash) continue
+                if (id in baseline || merged[id] == value || merged[id]?.let(fingerprint) == hash)
+                    editor.putString(baselinePrefix + id, hash)
+            }
+            for (id in baseline.keys) {
+                if (id !in pending && id !in remote) editor.remove(baselinePrefix + id)
+            }
         }
         return merged
     }
@@ -848,11 +913,12 @@ class Repository(private val preferences: SharedPreferences, private val context
     private fun noteFingerprint(note: Note): String = storageFingerprint(json.encodeToString(
         listOf(note.id, note.title, note.text, note.isExpanded.toString(), note.timestamp.toString())))
 
-    private fun mergeCloudNotes(snapshot: com.google.firebase.firestore.QuerySnapshot) {
-        val local = readNotesLocked()
-        val remote = readCloudNotes(snapshot)
+    private fun mergeCloudNotes(remote: Map<String, Note>) {
+        ensureNotesMigrated()
+        val all = sharedPreferences.all
+        val local = decodeNotes(all)
         sharedPreferences.edit {
-            val merged = mergeCloud("notes", local, remote, this, fingerprint = ::noteFingerprint)
+            val merged = mergeCloud("notes", local, remote, this, all, fingerprint = ::noteFingerprint)
             (local.keys + merged.keys).forEach { id ->
                 val note = merged[id]
                 if (note != local[id]) {
@@ -869,11 +935,10 @@ class Repository(private val preferences: SharedPreferences, private val context
                 document.getBoolean("is_expanded") ?: true, document.getLong("timestamp") ?: 0L)
         }
 
-    private fun mergeCloudActivities(email: String, snapshot: QuerySnapshot) {
+    private fun mergeCloudActivities(email: String, remote: Map<String, ActivityDefinition>) {
         val prefs = sharedPreferences
-        val storage = ActivitiesStorage(prefs)
+        val storage = activityStorage()
         val local = storage.getActivities().associateBy { it.id }
-        val remote = readCloudActivities(snapshot)
         // Activities from versions that only saved locally have no remote version yet.
         val localOnly = local.filterKeys { id ->
             id !in remote && !prefs.contains("sync_remote_activities_$id") && !prefs.contains("sync_pending_activities_$id")
@@ -903,13 +968,14 @@ class Repository(private val preferences: SharedPreferences, private val context
             document.getString("plans")?.let { document.id to it }
         }.toMap()
 
-    private fun mergeCloudPlans(kind: String, snapshot: QuerySnapshot) {
-        val remote = readCloudPlans(kind, snapshot)
+    private fun mergeCloudPlans(kind: String, remote: Map<String, String>) {
         val prefs = sharedPreferences
+        if (kind == "history") ensureHistoryMigrated(prefs)
+        val all = prefs.all
         if (kind == "history") {
-            val local = readHistoryLocked()
+            val local = decodeHistory(all)
             prefs.edit {
-                val merged = mergeCloud(kind, local, remote, this, fingerprint = ::storageFingerprint)
+                val merged = mergeCloud(kind, local, remote, this, all, fingerprint = ::storageFingerprint)
                 (local.keys + merged.keys).forEach { date ->
                     if (merged[date] != local[date]) {
                         val value = merged[date]
@@ -919,8 +985,9 @@ class Repository(private val preferences: SharedPreferences, private val context
             }
         } else {
             val today = LocalDate.now()
+            val todayKey = today.format(storageDateFormatter)
             val planPrefix = "${KEY_PLANS}_"
-            val local = prefs.all.mapNotNull { (key, value) ->
+            val local = all.mapNotNull { (key, value) ->
                 if (!key.startsWith(planPrefix) || value !is String) return@mapNotNull null
                 val day = key.removePrefix(planPrefix)
                 val date = runCatching { LocalDate.parse(day, storageDateFormatter) }.getOrNull() ?: return@mapNotNull null
@@ -928,7 +995,7 @@ class Repository(private val preferences: SharedPreferences, private val context
             }.toMap()
             val days = json.decodeFromString<List<Pair<String, String>>>(prefs.getString(KEY_DAILY_PLANS_LIST, "[]") ?: "[]")
             prefs.edit {
-                val merged = mergeCloud(kind, local, remote, this, fingerprint = ::storageFingerprint)
+                val merged = mergeCloud(kind, local, remote, this, all, fingerprint = ::storageFingerprint)
                 (local.keys + merged.keys).forEach { id ->
                     val plans = merged[id]
                     if (plans != local[id]) {
@@ -946,7 +1013,7 @@ class Repository(private val preferences: SharedPreferences, private val context
                 val updated = days.filter { it.second !in removed }.map { day ->
                     if (day.second in merged) day.copy(first = "") else day
                 } +
-                    merged.keys.filter { it !in known && it != today.format(storageDateFormatter) }.map { "" to it }
+                    merged.keys.filter { it !in known && it != todayKey }.map { "" to it }
                 if (updated != days) putString(KEY_DAILY_PLANS_LIST, json.encodeToString(updated))
             }
         }
@@ -1045,12 +1112,17 @@ class Repository(private val preferences: SharedPreferences, private val context
     fun historyDateLabel(key: String): String = runCatching { reformatDate(key.substringBefore('#')) }
         .getOrDefault(key)
 
+    @Volatile private var historyFormatter: DateTimeFormatter? = null
+
     fun reformatDate(date: String) : String {
-        val pattern = android.text.format.DateFormat.getBestDateTimePattern(Locale.getDefault(), "dMMMMyEEE")
-        val outputFormatter = DateTimeFormatter.ofPattern(pattern, Locale.getDefault())
+        val locale = Locale.getDefault()
+        val outputFormatter = historyFormatter?.takeIf { it.locale == locale } ?: run {
+            val pattern = android.text.format.DateFormat.getBestDateTimePattern(locale, "dMMMMyEEE")
+            DateTimeFormatter.ofPattern(pattern, locale).also { historyFormatter = it }
+        }
 
         val parsedDate = LocalDate.parse(date, storageDateFormatter)
-        return parsedDate.format(outputFormatter)
+        return parsedDate.formatDateLabel(outputFormatter)
     }
 
     fun reformatHistoryDate(date: String) : String {
@@ -1079,7 +1151,11 @@ class Repository(private val preferences: SharedPreferences, private val context
 
     private fun readNotesLocked(prefs: SharedPreferences = sharedPreferences): Map<String, Note> {
         ensureNotesMigrated(prefs)
-        return prefs.all.mapNotNull { (key, value) ->
+        return decodeNotes(prefs.all)
+    }
+
+    private fun decodeNotes(all: Map<String, *>): Map<String, Note> {
+        return all.mapNotNull { (key, value) ->
             if (key.startsWith("note_entry_") && value is String) {
                 runCatching { json.decodeFromString<Note>(value) }.getOrNull()?.let { it.id to it }
             } else null
@@ -1125,6 +1201,33 @@ class Repository(private val preferences: SharedPreferences, private val context
         }
     }
 
+    // Display snapshots only. Sync and transactional reads always use authoritative preferences.
+    internal suspend fun displayedNotes(): MutableList<Note> = withContext(Dispatchers.IO) {
+        synchronized(dataLock) {
+            val keys = changedNotes.take()
+            val cache = noteCache
+            if (cache == null || KEY_NOTES_LIST in keys) {
+                noteCache = readNotesLocked().toMutableMap()
+                noteOrder.clear()
+                noteOrder.addAll(checkNotNull(noteCache).values)
+            } else {
+                for (key in keys) {
+                    if (!key.startsWith("note_entry_")) continue
+                    val id = key.removePrefix("note_entry_")
+                    val note = sharedPreferences.getString(key, null)?.let {
+                        runCatching { json.decodeFromString<Note>(it) }.getOrNull()
+                    }
+                    cache.remove(id)?.let { noteOrder.remove(it) }
+                    if (note != null) {
+                        cache[id] = note
+                        noteOrder.add(note)
+                    }
+                }
+            }
+            noteOrder.toMutableList()
+        }
+    }
+
     suspend fun getNotesList(): MutableList<Note> = withContext(Dispatchers.IO) {
         synchronized(dataLock) {
             readNotesLocked().values.sortedWith(compareByDescending<Note> { it.timestamp }.thenByDescending { it.id }).toMutableList()
@@ -1157,9 +1260,44 @@ class Repository(private val preferences: SharedPreferences, private val context
 
     private fun readHistoryLocked(prefs: SharedPreferences = sharedPreferences): Map<String, String> {
         ensureHistoryMigrated(prefs)
-        return prefs.all.mapNotNull { (key, value) ->
+        return decodeHistory(prefs.all)
+    }
+
+    private fun decodeHistory(all: Map<String, *>): Map<String, String> {
+        return all.mapNotNull { (key, value) ->
             if (key.startsWith("history_entry_") && value is String) key.removePrefix("history_entry_") to value else null
         }.toMap()
+    }
+
+    internal suspend fun displayedHistory(): HistoryIndex = withContext(Dispatchers.Default) {
+        synchronized(dataLock) {
+            val keys = changedHistory.take()
+            val cache = historyCache
+            if (cache == null || KEY_DAILY_PLANS_HISTORY in keys) {
+                historyCache = readHistoryLocked().toMutableMap()
+            } else if (keys.isEmpty() && historyIndex != null) {
+                return@synchronized checkNotNull(historyIndex)
+            } else {
+                val updated = mutableMapOf<String, String>()
+                var orderChanged = false
+                for (key in keys) {
+                    val id = key.removePrefix("history_entry_")
+                    val text = sharedPreferences.getString(key, null)
+                    if (text == null) {
+                        if (cache.remove(id) != null) orderChanged = true
+                    } else {
+                        val previous = cache.put(id, text)
+                        if (previous == null) orderChanged = true
+                        if (previous != text) updated[id] = text
+                    }
+                }
+                val existing = historyIndex
+                if (!orderChanged && existing != null) {
+                    return@synchronized existing.withEdits(updated).also { historyIndex = it }
+                }
+            }
+            indexHistory(checkNotNull(historyCache), storageDateFormatter).also { historyIndex = it }
+        }
     }
 
     suspend fun getPlansList(): MutableList<Pair<String, String>> = withContext(Dispatchers.IO) {
@@ -1179,14 +1317,18 @@ class Repository(private val preferences: SharedPreferences, private val context
             putString(KEY_TEMP_NOTE_TEXT, text)
         }
     } /*TODO*/
-    fun setTempPlans(date: String, plans: String, editing: Boolean) {
+    fun setTempPlans(date: String, plans: String, editing: Boolean, owner: String = getEmail()) {
         if (date.isBlank()) return
-        sharedPreferences.edit {
-            if (date == LocalDate.now().format(storageDateFormatter)) remove(KEY_TEMP_PLANS)
-            if (plans.isEmpty()) remove("${KEY_TEMP_PLANS}_$date")
-            else putString("${KEY_TEMP_PLANS}_$date", plans)
-            if (editing) putBoolean("${KEY_TEMP_PLANS}_editing_$date", true)
-            else remove("${KEY_TEMP_PLANS}_editing_$date")
+        val prefs = sharedPreferences
+        synchronized(draftLock) {
+            if (owner != getEmail() || prefs !== account) return
+            prefs.edit {
+                if (date == LocalDate.now().format(storageDateFormatter)) remove(KEY_TEMP_PLANS)
+                if (plans.isEmpty()) remove("${KEY_TEMP_PLANS}_$date")
+                else putString("${KEY_TEMP_PLANS}_$date", plans)
+                if (editing) putBoolean("${KEY_TEMP_PLANS}_editing_$date", true)
+                else remove("${KEY_TEMP_PLANS}_editing_$date")
+            }
         }
     }
 
@@ -1203,13 +1345,14 @@ class Repository(private val preferences: SharedPreferences, private val context
         synchronized(dataLock) {
             val original = json.decodeFromString<List<Pair<String, String>>>(
                 sharedPreferences.getString(KEY_DAILY_PLANS_LIST, "[]") ?: "[]")
+            val unreadable = mutableListOf<Pair<String, String>>()
             val future = original.mapNotNull { item ->
                 val date = runCatching { LocalDate.parse(item.second, storageDateFormatter) }.getOrNull()
+                if (date == null) unreadable.add(item)
                 if (date != null && date.isAfter(today)) date to item else null
             }.sortedBy { it.first }.map { it.second }
             // Keep dated plans in storage, including legacy rows that have no separate dated value.
             val legacy = original.filter { it.first.isNotBlank() && !sharedPreferences.contains("${KEY_PLANS}_${it.second}") }
-            val unreadable = original.filter { runCatching { LocalDate.parse(it.second, storageDateFormatter) }.isFailure }
             val kept = future + unreadable
             if (original != kept || legacy.isNotEmpty()) sharedPreferences.edit {
                 putString(KEY_DAILY_PLANS_LIST, json.encodeToString(kept))
@@ -1282,10 +1425,19 @@ class Repository(private val preferences: SharedPreferences, private val context
         return preferences.getBoolean(IS_DARK_THEME_ON, false)
     }
 
+    internal fun clearGuestSession() {
+        if (getEmail().isNotBlank()) return
+        val app = com.google.firebase.FirebaseApp.getApps(context)
+            .firstOrNull { it.name == com.google.firebase.FirebaseApp.DEFAULT_APP_NAME } ?: return
+        val auth = FirebaseAuth.getInstance(app)
+        if (auth.currentUser != null && getEmail().isBlank()) auth.signOut()
+    }
+
     fun getIsSignedIn() : Boolean {
         val storedEmail = preferences.getString(USER_EMAIL, "") ?: ""
-        val user = com.google.firebase.auth.FirebaseAuth.getInstance().currentUser
-        return storedEmail.isNotBlank() && user?.email.equals(storedEmail, ignoreCase = true)
+        if (storedEmail.isBlank()) return false
+        val user = FirebaseAuth.getInstance().currentUser
+        return user?.email.equals(storedEmail, ignoreCase = true)
     }
 
     fun getEmail() : String {

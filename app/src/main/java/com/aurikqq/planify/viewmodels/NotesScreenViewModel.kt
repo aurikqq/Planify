@@ -42,6 +42,9 @@ class NotesScreenViewModel(private val repo: Repository) : ViewModel() {
     val uiState: StateFlow<NotesScreenUiState> = _uiState.asStateFlow()
 
 
+    private val edited = MutableStateFlow<Note?>(null)
+    val editingNote = edited.asStateFlow()
+
     init {
         observeRepositoryChanges()
     }
@@ -51,10 +54,13 @@ class NotesScreenViewModel(private val repo: Repository) : ViewModel() {
             repo.notesUpdatedFlow.collect {
                 val owner = repo.accountChanged.value
                 val needsDraft = !_uiState.value.loaded || _uiState.value.email != owner
-                if (needsDraft) _uiState.value = NotesScreenUiState()
+                if (needsDraft) {
+                    edited.value = null
+                    _uiState.value = NotesScreenUiState()
+                }
                 val snapshot = withContext(Dispatchers.IO) {
                     NotesScreenUiState(
-                        loaded = true, notes = repo.getNotesList(),
+                        loaded = true, notes = repo.displayedNotes(),
                         tempNoteTitle = repo.getTempNoteTitle(), tempNote = repo.getTempNoteText(),
                         plansPrefix = repo.getPlansPrefix(), isNotesButtonAtEnd = repo.getNotesButtonPlacement(),
                         isSignedIn = repo.getIsSignedIn(), email = owner
@@ -63,7 +69,10 @@ class NotesScreenViewModel(private val repo: Repository) : ViewModel() {
                 if (owner != repo.accountChanged.value) return@collect
                 _uiState.update { current ->
                     if (needsDraft) snapshot else current.copy(
-                        notes = if (current.isEditing) current.notes else snapshot.notes,
+                        notes = if (current.editingId != null && snapshot.notes.none { it.id == current.editingId }) {
+                            // Keep the open editor reachable even if the remote record disappears.
+                            (snapshot.notes + current.notes.filter { it.id == current.editingId }).toMutableList()
+                        } else snapshot.notes,
                         plansPrefix = snapshot.plansPrefix, isNotesButtonAtEnd = snapshot.isNotesButtonAtEnd,
                         isSignedIn = snapshot.isSignedIn
                     )
@@ -81,20 +90,20 @@ class NotesScreenViewModel(private val repo: Repository) : ViewModel() {
         }
     }
 
-    fun onNoteTitleEditingInput(note: Note, input: String) {
-        val updatedNote = note.copy(title = input)
-        _uiState.update { state ->
-            val newNotes = state.notes.map { if (it.id == note.id) updatedNote else it }.toMutableList()
-            state.copy(notes = newNotes)
-        }
+    fun beginEditing(note: Note) {
+        edited.value = note
+        _uiState.update { it.copy(editingId = note.id) }
     }
 
-    fun onNoteTextEditingInput(note: Note, input: String) {
-        val updatedNote = note.copy(text = input)
-        _uiState.update { state ->
-            val newNotes = state.notes.map { if (it.id == note.id) updatedNote else it }.toMutableList()
-            state.copy(notes = newNotes)
-        }
+    fun editTitle(input: String) = edited.update { it?.copy(title = input) }
+    fun editText(input: String) = edited.update { it?.copy(text = input) }
+
+    fun finishEditing() {
+        val note = edited.value ?: return
+        if (_uiState.value.email != repo.accountChanged.value) return
+        setNote(note)
+        _uiState.update { it.copy(editingId = null) }
+        edited.value = null
     }
 
     fun onNoteTitleInput(input: String) {
@@ -122,14 +131,6 @@ class NotesScreenViewModel(private val repo: Repository) : ViewModel() {
                     tempNote = ""
                 )
             }
-        }
-    }
-
-    fun isEditing(value: Boolean) {
-        _uiState.update {
-            it.copy(
-                isEditing = value
-            )
         }
     }
 
